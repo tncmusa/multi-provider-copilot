@@ -3,6 +3,8 @@ import { OpenCodeGoChatModelProvider } from "./openCodeGoProvider";
 import { ClinePassChatModelProvider } from "./clinePassProvider";
 import { OllamaCloudChatModelProvider } from "./ollamaCloudProvider";
 import { NanoGptChatModelProvider } from "./nanoGptProvider";
+import { NeuralwattChatModelProvider } from "./neuralwattProvider";
+import { clearNeuralwattModelCache } from "./neuralwattModels";
 import { initStatusBar } from "./statusBar";
 import { logger } from "./logger";
 import { l10n, l10nFormat } from "./localize";
@@ -45,6 +47,10 @@ export function activate(context: vscode.ExtensionContext) {
     // Register the NanoGPT Subscription provider under its own vendor id
     const nanoGptProvider = new NanoGptChatModelProvider(context.secrets, tokenCountStatusBarItem);
     vscode.lm.registerLanguageModelChatProvider("nanogpt", nanoGptProvider);
+
+    // Register the Neuralwatt provider under its own vendor id
+    const neuralwattProvider = new NeuralwattChatModelProvider(context.secrets, tokenCountStatusBarItem);
+    vscode.lm.registerLanguageModelChatProvider("neuralwatt", neuralwattProvider);
 
     // Helper: check if an API key is stored (without prompting)
     const hasApiKey = async (): Promise<boolean> => {
@@ -130,6 +136,7 @@ export function activate(context: vscode.ExtensionContext) {
             try {
                 // dummy silent option, not used
                 resetAutoDiscoveryState();
+                clearNeuralwattModelCache();
                 await prepareLanguageModelChatInformation({ silent: true }, new vscode.CancellationTokenSource().token, context.secrets);
                 vscode.window.showInformationMessage(l10n("OpenCode Go model list updated successfully."));
             } catch (error) {
@@ -188,6 +195,39 @@ export function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
         vscode.commands.registerCommand("nanogpt.getApiKey", () => {
             vscode.env.openExternal(vscode.Uri.parse("https://nano-gpt.com"));
+        })
+    );
+
+    // Management command to configure Neuralwatt API key
+    context.subscriptions.push(
+        vscode.commands.registerCommand("neuralwatt.setApiKey", async () => {
+            const existing = await context.secrets.get("neuralwatt.apiKey");
+            const apiKey = await vscode.window.showInputBox({
+                title: l10n("Neuralwatt Provider API Key"),
+                prompt: existing ? l10n("Update your Neuralwatt API key") : l10n("Enter your Neuralwatt API key"),
+                ignoreFocusOut: true,
+                password: true,
+                value: existing ?? "",
+            });
+            if (apiKey === undefined) {
+                return; // user canceled
+            }
+            if (!apiKey.trim()) {
+                await context.secrets.delete("neuralwatt.apiKey");
+                clearNeuralwattModelCache();
+                vscode.window.showInformationMessage(l10n("Neuralwatt API key cleared."));
+                return;
+            }
+            await context.secrets.store("neuralwatt.apiKey", apiKey.trim());
+            clearNeuralwattModelCache();
+            vscode.window.showInformationMessage(l10n("Neuralwatt API key saved."));
+        })
+    );
+
+    // Command to open the Neuralwatt website to get an API key
+    context.subscriptions.push(
+        vscode.commands.registerCommand("neuralwatt.getApiKey", () => {
+            vscode.env.openExternal(vscode.Uri.parse("https://portal.neuralwatt.com"));
         })
     );
 

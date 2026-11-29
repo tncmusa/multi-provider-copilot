@@ -2,10 +2,10 @@
 
 ![logo](/assets/logo.png)
 
-# Multi Provider for Copilot / Opencode Go - Cline Pass - Ollama Cloud - NanoGPT
+# Multi Provider for Copilot / Opencode Go - Cline Pass - Ollama Cloud - NanoGPT - Neuralwatt
 
 
-**Use OpenCode Go, Cline Pass, Ollama Cloud and NanoGPT models directly inside GitHub Copilot Chat.**
+**Use OpenCode Go, Cline Pass, Ollama Cloud, NanoGPT and Neuralwatt models directly inside GitHub Copilot Chat.**
 
 ![VS Code](https://img.shields.io/badge/VS%20Code-%5E1.116.0-007ACC.svg)
 ![Version](https://img.shields.io/badge/version-1.0.0-4B8BBE.svg)
@@ -14,7 +14,7 @@
 </div>
 
 > [!IMPORTANT]
-> **This extension is not affiliated with, officially maintained by, or endorsed by OpenCode, Cline, Ollama, or NanoGPT.**
+> **This extension is not affiliated with, officially maintained by, or endorsed by OpenCode, Cline, Ollama, NanoGPT, or Neuralwatt.**
 
 > [!NOTE]
 > **Fork notice:** this project is a fork of [OnesoftQwQ/opencode-go-copilot](https://github.com/OnesoftQwQ/opencode-go-copilot).
@@ -53,6 +53,7 @@ A VS Code extension that integrates multiple AI model providers into **GitHub Co
 | **Cline Pass** | `api.cline.bot/api/v1` | OpenAI Chat Completions | 11 curated open-source models |
 | **Ollama Cloud** | `ollama.com/api/chat` | Ollama-native API (NDJSON streaming) | 15 curated open-weight models |
 | **NanoGPT** | `nano-gpt.com/api/subscription/v1` | OpenAI Chat Completions | Fetched live from the NanoGPT API |
+| **Neuralwatt** | `api.neuralwatt.com/v1` | OpenAI Chat Completions | Fetched live from the Neuralwatt API (`/v1/models` with capability metadata) |
 
 ### OpenCode Go
 The main provider. The model list is 100% catalog-driven — new models appear automatically. Families include **GLM** (`glm-5`, `5.1`, `5.2`), **Kimi** (`k3`, `k2.7-code`, `k2.6`, `k2.5`), **DeepSeek** (`v4-pro`, `v4-flash`), **MiMo**, **MiniMax** (`m3`, `m2.7`, `m2.5`), **Qwen** (`qwen3.8-max`, `3.7-max/plus`, `3.6-plus`, `3.5-plus`), plus **gpt-5.6-luna**, **grok-4.5** and **hy3**. Reasoning strengths auto-derive from the catalog manifest (`reasoning_options`).
@@ -69,6 +70,9 @@ A monthly subscription with **11 open-source models**: GLM 5.2, Kimi K3 / K2.7 /
 ### NanoGPT
 Flat-rate subscription. The **entire model catalog is fetched live from the NanoGPT API** (`/models?detailed=true`), including capability metadata, context length and reasoning effort levels. IDs follow `provider/model` format, with `:thinking`-suffixed reasoning variants.
 
+### Neuralwatt
+Energy-transparent OpenAI-compatible inference. The **model catalog is fetched live from `GET /v1/models`**, whose `metadata` block supplies display names, tool/vision/reasoning capabilities, the per-model reasoning-effort contract (supported levels, `mandatory` reasoning, `none` for disabling) and context/output limits. Flexible (`-flex`) and speed-tier variants appear as separate models. The API key is optional for listing (anonymous requests receive the public catalog).
+
 ---
 
 ## Quick Start
@@ -84,9 +88,10 @@ Flat-rate subscription. The **entire model catalog is fetched live from the Nano
    | Cline Pass | `ClinePass: Set Cline Pass API Key` |
    | Ollama Cloud | `OllamaCloud: Set Ollama Cloud API Key` |
    | NanoGPT | `NanoGPT: Set NanoGPT API Key` |
+   | Neuralwatt | `Neuralwatt: Set Neuralwatt API Key` |
 
 3. **Show the models** — in the Copilot Chat model picker, click the settings icon, open the **Language Models** panel and set the models you want to **Visible**.
-4. **Select a model** in the model picker — the providers appear as "OpenCode Go", "Cline Pass", "Ollama Cloud" and "NanoGPT".
+4. **Select a model** in the model picker — the providers appear as "OpenCode Go", "Cline Pass", "Ollama Cloud", "NanoGPT" and "Neuralwatt".
 5. **Chat!**
 
 **Tip:** use the **Generate Git Commit Message** button (magic wand) in the Source Control panel to write commit messages for you.
@@ -118,6 +123,8 @@ Advanced token indicator in the VS Code status bar (cumulative input/output toke
 | `OllamaCloud: Get Ollama Cloud API Key` | Open the Ollama website to get a key |
 | `NanoGPT: Set NanoGPT API Key` | Store your NanoGPT API key |
 | `NanoGPT: Get NanoGPT API Key` | Open the NanoGPT website to get a key |
+| `Neuralwatt: Set Neuralwatt API Key` | Store your Neuralwatt API key |
+| `Neuralwatt: Get Neuralwatt API Key` | Open the Neuralwatt portal to get a key |
 
 ---
 

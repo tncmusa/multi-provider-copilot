@@ -57,6 +57,11 @@
 				"vendor": "nanogpt",
 				"displayName": "%nanogpt.providerDisplayName%",
 				"managementCommand": "nanogpt.setApiKey"
+			},
+			{
+				"vendor": "neuralwatt",
+				"displayName": "%neuralwatt.providerDisplayName%",
+				"managementCommand": "neuralwatt.setApiKey"
 			}
 		],
 		"commands": [
@@ -126,6 +131,16 @@
 				"command": "nanogpt.getApiKey",
 				"category": "%nanogpt.commandCategory%",
 				"title": "%nanogpt.command.getApiKey%"
+			},
+			{
+				"command": "neuralwatt.setApiKey",
+				"category": "%neuralwatt.commandCategory%",
+				"title": "%neuralwatt.command.setApiKey%"
+			},
+			{
+				"command": "neuralwatt.getApiKey",
+				"category": "%neuralwatt.commandCategory%",
+				"title": "%neuralwatt.command.getApiKey%"
 			}
 		],
 		"walkthroughs": [

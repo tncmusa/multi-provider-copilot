@@ -24,11 +24,14 @@
 
 扩展同时支持 **Cline Pass** 作为第二个独立提供商。Cline Pass 是 Cline 平台的月度订阅服务，通过 OpenAI 兼容的 Chat Completions 端点（`https://api.cline.bot/api/v1`）提供 11 个开源模型（GLM 5.2、Kimi K3/K2.7/K2.6、DeepSeek V4 Pro/Flash、MiniMax M3、MiMo V2.5/V2.5-Pro、Qwen3.7 Max/Plus）。两个提供商共享请求生命周期基础设施（`BaseChatModelProvider`），各自独立注册为 VS Code 语言模型提供商。
 
+扩展还注册了 **Ollama Cloud**（`ollamacloud`，`https://ollama.com/api`，Ollama 原生 NDJSON 流式格式，15 个硬编码模型）、**NanoGPT Subscription**（`nanogpt`，`https://nano-gpt.com/api/subscription/v1`，从 `GET /models?detailed=true` 动态发现模型与能力）和 **Neuralwatt**（`neuralwatt`，`https://api.neuralwatt.com/v1`，OpenAI 兼容，从 `GET /v1/models` 的 `metadata` 块动态发现模型、能力与限制）三个额外提供商。当前共注册 **5 个** VS Code 语言模型提供商，全部共享 `BaseChatModelProvider` 请求生命周期。
+
 ### 1.2 核心能力
 
 | 能力                         | 说明                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Chat 模型提供商**          | 实现 `LanguageModelChatProvider` 接口，向 VS Code 注册为 `opencodego` 厂商                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| **多提供商注册**             | 除 OpenCode Go 外，还注册 Cline Pass（`clinepass`）、Ollama Cloud（`ollamacloud`）、NanoGPT（`nanogpt`）、Neuralwatt（`neuralwatt`）。每个厂商在 `package.json` 的 `contributes.languageModelChatProviders` 声明（`vendor` + `displayName` + `managementCommand`），并经 `vscode.lm.registerLanguageModelChatProvider(vendor, instance)` 注册；两者 vendor 必须一致                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | **多模型支持**               | 模型列表完全由 `models.dev` 目录驱动（`catalog.json` 的 `opencode-go` 服务商），覆盖 GLM、Kimi、DeepSeek、MiMo、MiniMax、Qwen 等全系列模型（含 gpt-5.6-luna、grok-4.5、hy3、qwen3.8-max 等新模型），统一通过推理强度选择器切换思考模式。可选开启 OpenCode Zen 免费模型（`opencode` 服务商，`-free` 后缀过滤）。元数据（上下文长度、视觉、思考模式、温度支持、API 端点等）全部自动获取，无需硬编码模型列表                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | **自动模型发现**             | 模型列表以 `models.dev` 目录为唯一数据源（1 分钟 TTL 缓存，兼作启动并发激活去重）。通过 `opencodego.enableAutoModelDiscovery` 配置（默认开启）控制是否从 `/zen/go/v1/models` 获取实际可用列表过滤模型选择器（不可用模型隐藏，API 不可用则显示目录全量）。服务商 URL、模型列表、参数（含 `reasoning_options` 思考强度）均从目录自动获取；API 不可用时目录不可用的降级为空列表，待下次拉取恢复                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | **目录容灾回退**             | 目录获取采用三级回退链：官方 `models.dev`（10 秒超时）→ 镜像（`opencodego.modelsDevMirrorUrl`，默认 `https://modelsdev-mirror.onesoft.top/catalog.json`，30 秒超时，请求头携带 `platform: opencode-go-copilot` 及可选 `x-mirror-token`）→ 硬编码兜底目录快照。镜像/兜底命中时按 1 分钟间隔持续重试官方源，官方恢复后自动切回                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -66,6 +69,10 @@
 | ----------------- | ---- | -------- | ------------- |
 | `opencode-go`（OpenCode Go） | `catalog.json` → `providers["opencode-go"].models` | 可选按 API `/models` 列表过滤可用性 | `OpenCodeGo` |
 | `opencode`（OpenCode Zen） | `catalog.json` → `providers["opencode"].models` | 仅保留 `-free` 后缀 | `OpenCode Zen` |
+| `cline-pass/*`（Cline Pass） | 硬编码 13 个模型映射（`src/clinePassModels.ts`），能力复用 opencode-go 目录 | 无 | `ClinePass` |
+| `ollama-cloud/*`（Ollama Cloud） | 硬编码 15 个模型映射（`src/ollamaCloudModels.ts`），能力复用 opencode-go 目录/全局条目 | 无 | `OllamaCloud` |
+| `nanogpt/*`（NanoGPT） | `GET https://nano-gpt.com/api/subscription/v1/models?detailed=true`（1 分钟缓存） | 排除 `auto-model*`/`nano-gpt-help` | `NanoGPT` |
+| `neuralwatt/*`（Neuralwatt） | `GET https://api.neuralwatt.com/v1/models`（1 分钟缓存；匿名请求返回公共目录，API Key 仅扩展私有模型） | 仅保留文本输出模型；默认隐藏 deprecated（`opencodego.showDeprecatedModels` 可显示） | `Neuralwatt` |
 
 > Go 服务商当前收录模型包括但不限于：`glm-5/5.1/5.2`、`kimi-k3/k2.5/k2.6/k2.7-code`、`deepseek-v4-pro/flash`、`mimo-v2-pro/omni/v2.5-pro/v2.5`、`minimax-m3/m2.7/m2.5`、`qwen3.5/3.6/3.7-plus`、`qwen3.7-max`、`qwen3.8-max`、`gpt-5.6-luna`、`grok-4.5`、`hy3` 等。实际显示取决于目录收录与 API 可用性。
 > Zen 免费模型（`-free` 后缀）包括但不限于：`big-pickle`、`deepseek-v4-flash-free`、`minimax-m3-free`、`minimax-m2.5-free`、`ring-2.6-1t-free`、`nemotron-3-super-free` 等。
@@ -88,6 +95,25 @@ models.dev 目录通过 `reasoning_options` 字段提供每个模型的思考能
 > **OpenAI 模式请求体映射（2026-09 起）：** `thinking` 请求体字段为**按模型 opt-in**——`sendThinkingParam` 默认由目录推导：`reasoning_options` 含 `toggle` 的模型为 `true`（这类上游接受 `thinking` 字段），其余模型默认不发送。OpenCode Go 上游（Console Go）对部分模型使用严格 JSON 解码，未知字段 `thinking` 会被 400 拒绝（`json: unknown field "thinking"`），需要时可用 `MODEL_OVERRIDES` 的 `sendThinkingParam: false` 显式关闭。思考强度通过 `reasoning_effort` 传达：选择"禁用思考"时，目录 effort 列表含 `none` 的模型发送 `reasoning_effort: "none"`，toggle 模型发送 `thinking: { type: "disabled" }`，其余模型不发送任何思考参数（保持模型默认）；开启思考的 toggle 模型发送 `thinking: { type: "enabled" / "adaptive" }`（含 `budget_tokens` 时一并携带）。
 
 > **关于图像输入：** 所有模型（包括非视觉模型）的 `imageInput` 能力均声明为 `true`，以确保 VS Code 始终传递图片数据。非视觉模型通过内部的 `ask_image` 工具代理机制处理图片，不直接支持视觉输入。视觉模型可直接接收工具结果（如内置 `view_image`）返回的图片 data part，以及 MCP 工具返回的 resource-link 图片（解析后发送）。
+
+#### Neuralwatt 模型元数据（2026-11 起）
+
+Neuralwatt 模型元数据完全来自 `GET /v1/models` 的 `metadata` 块，不使用 models.dev 目录：
+
+| API 字段 | 映射 |
+| -------- | ---- |
+| `metadata.display_name` | 模型显示名（`name`） |
+| `max_model_len` / `metadata.limits.max_context_length` | `maxInputTokens` |
+| `metadata.limits.max_output_tokens`（≤0 时回退 4096） | `maxOutputTokens` |
+| `metadata.capabilities.tools` | `capabilities.toolCalling` |
+| `metadata.capabilities.vision` / `architecture.input_modalities` 含 `image` | `vision`（请求路径） |
+| `metadata.reasoning.mandatory: true` | `thinkingMode: "always"`，不提供"禁用思考" |
+| `metadata.reasoning.supported_efforts`（过滤 `none`/`disabled`） | 推理强度枚举档位 |
+| `metadata.reasoning.default_effort` | 默认强度（不可选时回退到最后一档） |
+| `metadata.reasoning.accepted_efforts` 含 `none` | `supportsNoneEffort: true`，禁用思考发送 `reasoning_effort: "none"` |
+| `metadata.deprecated` | 默认隐藏，显示时前缀 `[Depr] ` |
+
+> Neuralwatt 请求体**从不发送** `thinking` 字段（`sendThinkingParam: false`），思考通过 `reasoning_effort` 传达；模型不支持温度限制字段，`supportsTemperature` 固定为 `true`。
 
 ---
 
@@ -140,6 +166,12 @@ activate(context)
   ├── vscode.lm.registerLanguageModelChatProvider("opencodego", provider)
   ├── new ClinePassChatModelProvider()       ← 创建 Cline Pass Provider 实例
   ├── vscode.lm.registerLanguageModelChatProvider("clinepass", clinePassProvider)
+  ├── new OllamaCloudChatModelProvider()      ← 创建 Ollama Cloud Provider 实例
+  ├── vscode.lm.registerLanguageModelChatProvider("ollamacloud", ollamaCloudProvider)
+  ├── new NanoGptChatModelProvider()          ← 创建 NanoGPT Provider 实例
+  ├── vscode.lm.registerLanguageModelChatProvider("nanogpt", nanoGptProvider)
+  ├── new NeuralwattChatModelProvider()       ← 创建 Neuralwatt Provider 实例
+  ├── vscode.lm.registerLanguageModelChatProvider("neuralwatt", neuralwattProvider)
   ├── 预热模型发现 (非阻塞 fire-and-forget)  ← 每次激活刷新模型列表（先 models.dev 后模型列表，1 分钟 TTL 去重并发激活）
   ├── 注册命令:
   │   ├── opencodego.setApiKey                ← 设置 OpenCode Go API Key
@@ -148,9 +180,11 @@ activate(context)
   │   ├── opencodego.generateGitCommitMessage ← 生成提交消息
   │   ├── opencodego.abortGitCommitMessage    ← 中止生成
   │   ├── opencodego.setModelPreset           ← 设置模型预设
-  │   ├── opencodego.updateModelList          ← 强制刷新模型列表
-  │   ├── clinepass.setApiKey                 ← 设置 Cline Pass API Key
-  │   └── clinepass.getApiKey                 ← 打开 Cline 官网获取 Key
+  │   ├── opencodego.updateModelList          ← 强制刷新模型列表（同时清空 Neuralwatt 模型缓存）
+  │   ├── clinepass.setApiKey / getApiKey     ← Cline Pass API Key
+  │   ├── ollamacloud.setApiKey / getApiKey   ← Ollama Cloud API Key
+  │   ├── nanogpt.setApiKey / getApiKey       ← NanoGPT API Key
+  │   └── neuralwatt.setApiKey / getApiKey    ← Neuralwatt API Key
   ├── showWelcomeIfNeeded()                 ← 首次安装时显示欢迎向导
   └── 注册 dispose 清理
 ```
@@ -385,6 +419,12 @@ src/
 ├── commonApi.ts                          # API 抽象基类
 ├── clinePassModels.ts                    # Cline Pass 模型发现与配置 (11 个硬编码模型)
 ├── clinePassProvider.ts                  # Cline Pass 聊天模型提供商
+├── nanoGptModels.ts                      # NanoGPT 模型发现与配置（API 动态，1 分钟缓存）
+├── nanoGptProvider.ts                    # NanoGPT Subscription 聊天模型提供商
+├── neuralwattModels.ts                   # Neuralwatt 模型发现与配置（/v1/models metadata 动态）
+├── neuralwattProvider.ts                 # Neuralwatt 聊天模型提供商
+├── ollamaCloudModels.ts                  # Ollama Cloud 模型发现与配置（硬编码映射）
+├── ollamaCloudProvider.ts                # Ollama Cloud 聊天模型提供商（原生 NDJSON 流式）
 ├── extension.ts                          # 扩展入口 (activate/deactivate)
 ├── localize.ts                           # 国际化/本地化
 ├── logger.ts                             # 日志系统
@@ -440,7 +480,13 @@ scripts/
 
 | 文件                                  | 行数 | 职责                                                                                                                                                                                                   |
 | ------------------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `extension.ts`                        | ~230 | 扩展激活/停用，注册 2 个 Provider（OpenCode Go + Cline Pass）和 9 条命令，首次安装欢迎页引导                                                                                                           |
+| `extension.ts`                        | ~413 | 扩展激活/停用，注册 5 个 Provider（OpenCode Go、Cline Pass、Ollama Cloud、NanoGPT、Neuralwatt）和 15 条命令，首次安装欢迎页引导                                                                                                           |
+| `nanoGptProvider.ts`                  | ~330 | `NanoGptChatModelProvider extends BaseChatModelProvider<BaseModelItem>`：NanoGPT 模型发现、推理/温度选项应用（禁用思考映射为 `reasoning_effort: "none"`）、OpenAI Chat Completions 分发、IMAGE_SENSITIVE 错误处理 |
+| `nanoGptModels.ts`                    | ~390 | NanoGPT 模型发现与配置：`GET /models?detailed=true` 动态列表（1 分钟缓存）、`nanogpt/` 前缀、能力完全来自 API（`capabilities`/`context_length`/`max_output_tokens`/`reasoning_efforts`）、`clearNanoGptModelCache()` |
+| `ollamaCloudProvider.ts`              | ~600 | `OllamaCloudChatModelProvider`：OpenAI 消息转换 + Ollama 原生请求体（`options`/`think`）+ NDJSON 流式解析（`_processOllamaStream`/`_processOllamaLine`）；`_handleInterceptedToolCall` 为占位实现（视觉代理未启用） |
+| `ollamaCloudModels.ts`                | ~170 | Ollama Cloud 模型发现与配置：15 个硬编码映射（`ollama-cloud/` 前缀，API ID 剥离前缀）、能力复用 opencode-go 目录/全局条目、`apiMode` 强制 `"openai"` |
+| `neuralwattProvider.ts`               | ~323 | `NeuralwattChatModelProvider extends BaseChatModelProvider<BaseModelItem>`：Neuralwatt 模型发现、推理/温度选项应用（`supportsNoneEffort` → `reasoning_effort: "none"`）、OpenAI Chat Completions 分发、401/403 认证与 IMAGE_SENSITIVE 错误处理 |
+| `neuralwattModels.ts`                 | ~546 | Neuralwatt 模型发现与配置：`GET /v1/models` 动态列表（1 分钟缓存，匿名返回公共目录）、`neuralwatt/` 前缀、能力/推理契约/限制完全来自 `metadata` 块、`clearNeuralwattModelCache()` |
 | `baseProvider.ts`                     | ~470 | 共享聊天提供商基类 `BaseChatModelProvider<TModelItem>`：请求生命周期（超时、取消、重试、Base URL 校验、延迟、API Key 管理、通用错误处理）、`reportNativeUsage`、`getRequestedReasoningEffort`、`_handleInterceptedToolCall`（ask_image 视觉代理多轮循环） |
 | `openCodeGoProvider.ts`                | ~580 | `OpenCodeGoChatModelProvider extends BaseChatModelProvider<OpenCodeGoModelItem>`：模型发现委托、推理/温度选项应用、三路 apiMode 分发（OpenAI/Anthropic/Responses）、状态栏集成、Zen 401/IMAGE_SENSITIVE 错误处理 |
 | `clinePassProvider.ts`                | ~230 | `ClinePassChatModelProvider extends BaseChatModelProvider<BaseModelItem>`：Cline Pass 模型发现、推理/温度选项应用、OpenAI Chat Completions 分发、IMAGE_SENSITIVE 错误处理                               |
@@ -482,7 +528,7 @@ scripts/
 ### 4.1 `src/extension.ts`
 
 #### `activate(context: vscode.ExtensionContext): void`
-扩展激活入口。初始化日志、分词器、状态栏；注册 `LanguageModelChatProvider`；注册六条命令（设置 API Key、获取 API Key 网址、打开扩展设置、生成 Git 提交消息、中止生成、设置模型预设）；激活时非阻塞预热模型发现（fire-and-forget 调用 `prepareLanguageModelChatInformation()`，每次激活刷新模型列表，先拉取 models.dev 目录再拉取模型列表，失败仅记录日志）；首次安装时调用 `showWelcomeIfNeeded()` 显示欢迎页引导。
+扩展激活入口。初始化日志、分词器、状态栏；注册 5 个 `LanguageModelChatProvider`（OpenCode Go、Cline Pass、Ollama Cloud、NanoGPT、Neuralwatt）；注册 15 条命令（5 个提供商的 setApiKey/getApiKey、打开设置页、生成/中止 Git 提交消息、设置模型预设、强制刷新模型列表）；激活时非阻塞预热模型发现（fire-and-forget 调用 `prepareLanguageModelChatInformation()`，每次激活刷新模型列表，先拉取 models.dev 目录再拉取模型列表，失败仅记录日志）；首次安装时调用 `showWelcomeIfNeeded()` 显示欢迎页引导。
 
 #### `showWelcomeIfNeeded(context: vscode.ExtensionContext): Promise<void>`
 检查是否已显示过欢迎页（通过 `globalState` 的 `WELCOME_SHOWN_KEY` 标记）。如果已标记或已有 API Key，直接返回；否则通过 `workbench.action.openWalkthrough` 命令打开 Walkthrough 页面并标记为已显示。静默处理异常，不阻塞扩展激活。
@@ -562,6 +608,11 @@ scripts/
 - 第二轮及后续轮次请求体中显式设置 `tool_choice` 为 `"auto"`（OpenAI）或 `{ type: "auto" }`（Anthropic），确保模型可继续调用工具。
 - 使用 `_resetStreamState()` 重置流状态，避免 `_completedToolCallIndices` 等状态在轮次间残留导致工具调用被跳过。
 - `thinking` 字段值统一使用字符串（`"enabled"` / `"disabled"`），与 `prepareRequestBody` 保持一致。
+- OpenAI 模式第二轮是否发送 `thinking` 字段由 `_sendThinkingParamInVisionRound(um)` 决定：默认返回 `true`（保持既有提供商行为）；Neuralwatt 覆盖为仅当 `sendThinkingParam === true` 时发送，避免严格上游拒绝未知字段。
+
+#### `protected _sendThinkingParamInVisionRound(um: BaseModelItem): boolean`
+
+视觉代理后续轮次是否在 OpenAI 请求体中发送 `thinking` 字段。默认 `true`（既有提供商行为不变）；上游仅接受标准 OpenAI 字段的提供商（Neuralwatt）可覆盖，按其 `sendThinkingParam` opt-in 语义处理。
 
 ---
 
@@ -659,6 +710,117 @@ Cline Pass Provider 类。通过 OpenAI 兼容的 Chat Completions 端点（`htt
 
 #### Base URL HTTP 安全检查
 在发送请求前验证 base URL：拒绝非 HTTP 协议；针对 `http:` 协议仅允许 localhost、127.0.0.1、::1、192.168.\*、10.\*、0.0.0.0 等本地/私有网络地址，远程端点强制使用 HTTPS。
+
+---
+
+### 4.3d `src/nanoGptProvider.ts`
+
+#### `class NanoGptChatModelProvider extends BaseChatModelProvider<BaseModelItem>`
+NanoGPT Subscription Provider。端点 `https://nano-gpt.com/api/subscription/v1`，始终 `apiMode: "openai"`。
+
+#### `provideLanguageModelChatInformation(_options, _token)`
+委托 `buildNanoGptModelInfos()`（动态 `GET /models?detailed=true`，1 分钟缓存）。
+
+#### `protected async resolveModelConfig(model)`
+委托 `getNanoGptModelConfig(model.id)`；未知模型抛 `Unknown NanoGPT model: ...`。
+
+#### `protected applyRequestOptions(baseConfig, options)`
+禁用思考时**始终**映射为 `enable_thinking: true` + `reasoning_effort: "none"`（NanoGPT 通过 `none` 档关闭推理）；其余逻辑与 Cline/Ollama 相同（`opencodego.*` 温度预设）。
+
+#### `protected async dispatchChatRequest(params)`
+OpenAI Chat Completions 分发（`/chat/completions`，SSE），`OpenaiApi` 消息转换/请求构建/流式解析，原生 usage 上报 + 可选状态栏，复用基类 `_handleInterceptedToolCall` 视觉代理。
+
+---
+
+### 4.3e `src/nanoGptModels.ts`
+
+#### `const NANOGPT_BASE_URL` / `NANOGPT_PREFIX`
+`"https://nano-gpt.com/api/subscription/v1"`；VS Code 模型 ID 前缀 `nanogpt/`（API 调用前剥离）。
+
+#### `stripNanoGptPrefix(modelId)` / `isNanoGptModel(modelId)` / `clearNanoGptModelCache()`
+前缀剥离、归属判断、缓存清理。
+
+#### `fetchNanoGptModels()` / `getNanoGptModels()`
+拉取 `GET /models?detailed=true`（15 秒超时，失败静默返回空数组），过滤 `EXCLUDED_MODEL_IDS`（`auto-model*`、`nano-gpt-help`），1 分钟缓存。
+
+#### `buildReasoningEnum(entry)`
+优先使用 API 的 `reasoning_efforts`（`none` 映射为 `disabled`），其次 `capabilities.reasoning` 的 disabled/enabled 开关，否则仅 disabled；`:thinking` 后缀模型默认开启。
+
+#### `buildNanoGptModelInfo(entry)` / `buildNanoGptModelConfig(entry)`
+由 API 条目构建模型选择器条目与请求配置（`context_length`、`max_output_tokens`、`capabilities.vision`、`tool_calling`、`thinkingMode`）。
+
+---
+
+### 4.3f `src/ollamaCloudProvider.ts`
+
+#### `class OllamaCloudChatModelProvider extends BaseChatModelProvider<BaseModelItem>`
+Ollama Cloud Provider。请求体为 Ollama 原生格式：温度/top_p 放入 `options` 对象，思考通过 `think`（`true`/`false`/`"low"|"medium"|"high"|"max"`）传达；响应为换行分隔 JSON（非 SSE）。
+
+#### `protected async dispatchChatRequest(params)`
+`OpenaiApi.convertMessages` 仅用于消息转换 → 构建 `{model, messages, stream:true, options, think, tools}` → POST `.../api/chat` → `_processOllamaStream` → 基类视觉代理调用（当前为占位实现）。
+
+#### `private async _processOllamaStream(responseBody, progress, token, api, onUsage)`
+逐行解析 NDJSON：`message.thinking` → `LanguageModelThinkingPart`（100ms 缓冲），`message.content` → `LanguageModelTextPart`，`message.tool_calls`（完整调用非增量）→ `LanguageModelToolCallPart` 或 `interceptedToolCall`，`done` + `prompt_eval_count`/`eval_count` → usage。流结束时处理残留 buffer。
+
+#### `protected async _handleInterceptedToolCall(params)`
+**占位实现**：仅记录 `ollamacloud.vision.proxy` 日志并返回，Ollama Cloud 的多轮视觉代理尚未实现。
+
+---
+
+### 4.3g `src/ollamaCloudModels.ts`
+
+#### `const OLLAMA_CLOUD_BASE_URL` / `OLLAMA_CLOUD_MODELS`
+`"https://ollama.com/api"`；15 个 `ollama-cloud/...` → 能力来源映射（`{provider:"opencode-go", sourceId}`）。
+
+#### `ollamaCloudApiModelId(modelId)`
+剥离 `ollama-cloud/` 前缀，得到发送给 API 的模型 ID。
+
+#### `buildOllamaCloudModelInfo(modelId)` / `async getOllamaCloudModelConfig(modelId)` / `async buildOllamaCloudModelInfos()`
+复用 `buildCatalogModelInfo`/`resolveModelMeta` 生成能力，覆盖 family/detail/tooltip 为 `OllamaCloud`；配置 `apiMode: "openai"`、`baseUrl` 固定、不含 `extra`。
+
+---
+
+### 4.3h `src/neuralwattProvider.ts`
+
+#### `class NeuralwattChatModelProvider extends BaseChatModelProvider<BaseModelItem>`
+Neuralwatt Cloud Provider。端点 `https://api.neuralwatt.com/v1`，始终 `apiMode: "openai"`；API Key 存于 SecretStorage `neuralwatt.apiKey`。
+
+#### `provideLanguageModelChatInformation(_options, _token)`
+读取 SecretStorage 中的 API Key 后委托 `buildNeuralwattModelInfos(apiKey)`（Key 可选：匿名请求也能获取公共目录）。
+
+#### `protected async resolveModelConfig(model)`
+委托 `getNeuralwattModelConfig(model.id, apiKey)`；未知模型抛 `Unknown Neuralwatt model: ...`。
+
+#### `protected applyRequestOptions(baseConfig, options)`
+禁用思考时：`supportsNoneEffort === true` → 发送 `reasoning_effort: "none"`（`enable_thinking` 保持 true）；否则不发送任何思考参数；`thinkingMode: "always"` 的模型永不发送禁用设置。温度/top_p 复用 `opencodego.*` 预设。
+
+#### `protected async dispatchChatRequest(params)`
+OpenAI Chat Completions 分发（`/chat/completions`，SSE），`OpenaiApi` 完成转换/构建/解析，原生 usage 上报 + 可选状态栏，复用基类 `_handleInterceptedToolCall` 视觉代理，未返回 usage 时用 tiktoken 估算回退。
+
+#### `protected _getProviderSpecificErrorMessage(err, modelId)`
+处理 `[401]`/`[403]` → 认证/额度友好提示；`IMAGE_SENSITIVE:` → 图片内容审核提示。
+
+---
+
+### 4.3i `src/neuralwattModels.ts`
+
+#### `const NEURALWATT_BASE_URL` / `NEURALWATT_PREFIX`
+`"https://api.neuralwatt.com/v1"`；VS Code 模型 ID 前缀 `neuralwatt/`（API 调用前剥离，保留上游 `owner/model` 段）。
+
+#### `stripNeuralwattPrefix(modelId)` / `isNeuralwattModel(modelId)` / `clearNeuralwattModelCache()`
+前缀剥离、归属判断、缓存清理（强制刷新命令会调用）。
+
+#### `fetchNeuralwattModels(apiKey?)` / `getNeuralwattModels(apiKey?)`
+拉取 `GET /v1/models`（15 秒超时；带 `Authorization: Bearer` 时返回含私有模型的更宽列表）；过滤非文本输出模型（`architecture.output_modalities` 不含 `text`）；1 分钟缓存，检测到"匿名缓存 + 现有 Key"时提前刷新。
+
+#### `buildReasoningEnum(entry)`
+由 `metadata.reasoning` 生成枚举：`mandatory: true` → 无 `disabled` 档；否则 `["disabled", ...supported_efforts]`（过滤 `none`/`disabled`）；无显式档位时回退 disabled/enabled 开关；无推理能力时仅 `disabled`。默认档取 `default_effort`（不可选时回退末档；模型默认不推理且可关闭时默认 `disabled`）。
+
+#### `buildNeuralwattModelInfo(entry)` / `buildNeuralwattModelConfig(entry)`
+由 API 条目构建模型选择器条目（`display_name`、`[Depr] ` 前缀、`toolCalling`、`maxInputTokens`、`maxOutputTokens`）与请求配置（`apiMode: "openai"`、`sendThinkingParam: false`、`supportsNoneEffort`、`thinkingMode`、默认 `reasoning_effort`）。
+
+#### `async getNeuralwattModelConfig(modelId, apiKey?)` / `async buildNeuralwattModelInfos(apiKey?)`
+按前缀剥离后的 API ID 在缓存列表中查找并构建配置；模型选择器列表默认隐藏 `metadata.deprecated` 模型（`opencodego.showDeprecatedModels` 可显示）。
 
 ---
 
@@ -1588,6 +1750,8 @@ type 取值：`feat` | `fix` | `refactor` | `docs` | `chore` | `improve` 等。
 - `models.loaded` — 模型加载
 - `modelsDev.fetch.*` — 目录拉取明细：`fetch.official`/`fetch.mirror`（成功，含 durationMs/bytes）、`fetch.officialFailed`/`fetch.mirrorFailed`/`fetch.timeout`/`fetch.hardcoded`（失败或回退原因）
 - `modelsDev.load` — 目录加载汇总（source/durationMs/providers/goModels/zenModels；官方源为 info，镜像/硬编码/失败为 warn）
+- `neuralwatt.models.fetch` / `neuralwatt.models.fetch.timeout` / `neuralwatt.models.fetch.failed` — Neuralwatt 模型列表拉取（含 authenticated/scope/count）
+- `neuralwatt.models.discovery` / `neuralwatt.models.empty` / `neuralwatt.model.not-found` — Neuralwatt 模型发现与解析
 - `commit.start/end/error` — 提交消息生成
 - `openai.stream.*` / `anthropic.stream.*` — 流式处理
 - `apiKey.missing` — API Key 缺失

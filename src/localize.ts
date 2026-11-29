@@ -21,9 +21,19 @@ const zhCN: Record<string, string> = {
 	"Cline Pass API key cleared.": "Cline Pass API 密钥已清除。",
 	"Cline Pass API key saved.": "Cline Pass API 密钥已保存。",
 
+	// extension.ts - Neuralwatt API key prompts
+	"Neuralwatt Provider API Key": "Neuralwatt 提供商 API 密钥",
+	"Update your Neuralwatt API key": "更新您的 Neuralwatt API 密钥",
+	"Enter your Neuralwatt API key": "输入您的 Neuralwatt API 密钥",
+	"Neuralwatt API key cleared.": "Neuralwatt API 密钥已清除。",
+	"Neuralwatt API key saved.": "Neuralwatt API 密钥已保存。",
+
 	// provider.ts / clinePassProvider.ts
 	"OpenCode Go API key not found": "未找到 OpenCode Go API 密钥",
 	"Cline Pass API key not found": "未找到 Cline Pass API 密钥",
+	"Neuralwatt API key not found": "未找到 Neuralwatt API 密钥",
+	"Neuralwatt authentication failed. Check your API key and account credit, then try again.":
+		"Neuralwatt 认证失败。请检查您的 API 密钥和账户余额后重试。",
 	"Invalid base URL configuration.": "无效的 Base URL 配置。",
 	"Plain HTTP is only allowed for localhost or private network addresses. Use HTTPS for remote endpoints.":
 		"纯 HTTP 仅允许用于本地或私有网络地址，远程端点请使用 HTTPS。",

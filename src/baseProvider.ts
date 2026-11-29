@@ -402,6 +402,18 @@ export abstract class BaseChatModelProvider<TModelItem extends BaseModelItem> im
     }
 
     /**
+     * Whether the vision-proxy follow-up round should include the OpenAI
+     * `thinking` body param.
+     *
+     * Defaults to `true` to preserve existing provider behavior. Providers
+     * whose upstream rejects unknown request fields (e.g. Neuralwatt) override
+     * this to honor the per-model `sendThinkingParam` opt-in instead.
+     */
+    protected _sendThinkingParamInVisionRound(_um: BaseModelItem): boolean {
+        return true;
+    }
+
+    /**
      * Classify request errors and throw provider-friendly messages.
      */
     protected _handleRequestError(
@@ -772,10 +784,12 @@ export abstract class BaseChatModelProvider<TModelItem extends BaseModelItem> im
                     if (params.um.enable_thinking !== false && params.um.reasoning_effort !== undefined && params.um.reasoning_effort !== 'adaptive') {
                         body.reasoning_effort = params.um.reasoning_effort;
                     }
-                    if (params.um.enable_thinking === true) {
-                        body.thinking = { type: "enabled" };
-                    } else {
-                        body.thinking = { type: "disabled" };
+                    if (this._sendThinkingParamInVisionRound(params.um)) {
+                        if (params.um.enable_thinking === true) {
+                            body.thinking = { type: "enabled" };
+                        } else {
+                            body.thinking = { type: "disabled" };
+                        }
                     }
 
                     const openaiToolList: any[] = [];
