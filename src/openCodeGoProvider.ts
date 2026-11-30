@@ -11,10 +11,11 @@ import {
 import type { ModelPreset, OpenCodeGoModelItem } from "./types";
 
 import { executeWithRetry } from "./utils";
-import { getCatalogProviderBaseUrl } from "./modelsDev";
+import { getCatalogProviderBaseUrl, ensureModelsDevLoaded } from "./modelsDev";
+import { ensureOpencodeApiModelsLoaded } from "./opencodeApiModels";
 
 import { prepareLanguageModelChatInformation } from "./openCodeGoModels";
-import { getCatalogModelConfig, resolveProviderForModelId } from "./catalogModels";
+import { getOpencodeModelConfig, resolveProviderForModelId } from "./catalogModels";
 import { deriveOpencodeSessionId } from "./opencodeSession";
 import { l10nFormat, l10n } from "./localize";
 import { textTokenLength } from "./provideToken";
@@ -72,9 +73,16 @@ export class OpenCodeGoChatModelProvider extends BaseChatModelProvider<OpenCodeG
 
     /**
      * Resolve the OpenCode Go model configuration from the VS Code model object.
+     * Loads the provider's own model list (primary capability source) and the
+     * models.dev catalog (fallback) before resolving through the merge chain.
      */
-    protected resolveModelConfig(model: LanguageModelChatInformation): OpenCodeGoModelItem {
-        return getCatalogModelConfig(model.id);
+    protected async resolveModelConfig(model: LanguageModelChatInformation): Promise<OpenCodeGoModelItem> {
+        const providerId = resolveProviderForModelId(model.id);
+        await Promise.all([
+            ensureOpencodeApiModelsLoaded(providerId),
+            ensureModelsDevLoaded(),
+        ]);
+        return getOpencodeModelConfig(model.id);
     }
 
     /**
@@ -415,7 +423,7 @@ export class OpenCodeGoChatModelProvider extends BaseChatModelProvider<OpenCodeG
         // Detect Zen free model expiration: a 401 from a Zen free model
         // means the free promotion has ended (error text may vary - don't match on it)
         if (errMessage.includes("[401]") && resolveProviderForModelId(modelId) === "opencode") {
-            const zenConfig = getCatalogModelConfig(modelId);
+            const zenConfig = getOpencodeModelConfig(modelId);
             const zenModelName = zenConfig.displayName ?? modelId;
             logger.error("request.error", {
                 modelId,

@@ -2,16 +2,18 @@
  * Cline Pass Chat Model Provider.
  *
  * Integrates Cline Pass models into GitHub Copilot Chat via the VS Code
- * Language Model API. Cline Pass exposes 11 open-weight models through a
+ * Language Model API. Cline Pass exposes its open-weight models through a
  * single OpenAI-compatible Chat Completions endpoint at
- * https://api.cline.bot/api/v1.
+ * https://api.cline.bot/api/v1; the model list is discovered dynamically
+ * from the provider's `GET /v1/models` endpoint.
  *
  * This provider extends BaseChatModelProvider which owns the shared request
  * lifecycle (timeout, cancellation, retry, base URL validation, headers,
  * delay, generic error handling, and the ask_image vision proxy loop).
- * Cline Pass-specific behavior: model discovery (hardcoded 11 models),
- * authentication (separate secret key), and the OpenAI Chat Completions
- * dispatch (always apiMode "openai", no Anthropic/Responses endpoints).
+ * Cline Pass-specific behavior: dynamic model discovery from the Cline API
+ * (capabilities resolved from the models.dev global catalog), authentication
+ * (separate secret key), and the OpenAI Chat Completions dispatch (always
+ * apiMode "openai", no Anthropic/Responses endpoints).
  */
 
 import * as vscode from "vscode";
@@ -66,20 +68,23 @@ export class ClinePassChatModelProvider extends BaseChatModelProvider<BaseModelI
 
     /**
      * Get the list of available Cline Pass language models.
-     * The 11 models are hardcoded; capabilities are reused from the OpenCode Go catalog.
+     * Models are fetched dynamically from the Cline API with 1-minute caching;
+     * capabilities come from the models.dev global catalog entries.
      */
     async provideLanguageModelChatInformation(
         _options: PrepareLanguageModelChatModelOptions,
         _token: CancellationToken
     ): Promise<LanguageModelChatInformation[]> {
-        return buildClinePassModelInfos();
+        const apiKey = (await this.secrets.get("clinepass.apiKey")) ?? undefined;
+        return buildClinePassModelInfos(apiKey);
     }
 
     /**
      * Resolve the Cline Pass model configuration from the VS Code model object.
      */
     protected async resolveModelConfig(model: LanguageModelChatInformation): Promise<BaseModelItem> {
-        const config = await getClinePassModelConfig(model.id);
+        const apiKey = (await this.secrets.get("clinepass.apiKey")) ?? undefined;
+        const config = await getClinePassModelConfig(model.id, apiKey);
         if (!config) {
             throw new Error(`Unknown Cline Pass model: ${model.id}`);
         }

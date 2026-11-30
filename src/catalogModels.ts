@@ -16,6 +16,7 @@ import type { LanguageModelChatInformation } from "vscode";
 import type { OpenCodeGoModelItem } from "./types";
 import { l10n } from "./localize";
 import { MODEL_OVERRIDES, type ModelMetaOverride } from "./modelOverrides";
+import { getOpencodeApiModelEntry, type OpencodeApiModelEntry } from "./opencodeApiModels";
 import {
     deduceApiModeFromFamily,
     ensureModelsDevLoaded,
@@ -154,6 +155,129 @@ export function resolveModelMeta(providerId: ProviderId, modelId: string): Model
 }
 
 /**
+ * Overlay the provider's own model-list entry (OpenCode /models endpoint)
+ * onto catalog-resolved metadata. The provider list is the primary source
+ * for the fields it publishes; the catalog keeps supplying the fields it
+ * does not (apiMode, deprecation status, interleaved reasoning field).
+ *
+ * Callers must run ensureOpencodeApiModelsLoaded first; a missing entry
+ * (list unreachable, or model absent from it) leaves the catalog values.
+ */
+function applyProviderApiEntry(meta: ModelMeta, entry: OpencodeApiModelEntry | undefined): ModelMeta {
+    if (!entry) return meta;
+
+    const reasoning = entry.capabilities?.reasoning;
+    const rawEfforts = reasoning?.effort;
+    const efforts = (rawEfforts ?? []).filter((e) => e !== "none" && e !== "disabled");
+    const hasNone = (rawEfforts ?? []).includes("none");
+    const toggle = reasoning?.toggle === true;
+    const budget = reasoning?.budget;
+
+    const input = entry.modalities?.input;
+    const vision = input
+        ? input.some((m) => m === "image" || m === "video" || m.startsWith("image/"))
+        : meta.vision;
+
+    const costText = entry.cost?.text;
+    const cost = costText
+        ? {
+              cache_read: costText.input?.cache?.read ?? 0,
+              input: costText.input?.price ?? 0,
+              output: costText.output?.price ?? 0,
+          }
+        : meta.cost;
+
+    // Thinking mode from the provider list:
+    // - supported=false → no reasoning (existing "always" semantics)
+    // - supported=true with effort levels or a toggle → switchable
+    // - supported=true with neither (e.g. mimo-v2.6-pro) → always-on, no control
+    let thinkingMode = meta.thinkingMode;
+    if (reasoning) {
+        if (!reasoning.supported) {
+            thinkingMode = "always";
+        } else if (efforts.length > 0 || toggle) {
+            thinkingMode = "switchable";
+        } else {
+            thinkingMode = "always";
+        }
+    }
+
+    // Default effort follows the provider's effort list (highest = last item);
+    // MODEL_OVERRIDES still wins when it writes defaultReasoningEffort.
+    const defaultReasoningEffort = efforts.length > 0 ? efforts[efforts.length - 1] : meta.defaultReasoningEffort;
+
+    return {
+        ...meta,
+        displayName: entry.name ?? meta.displayName,
+        vision,
+        thinkingMode,
+        supportedReasoningEfforts: rawEfforts !== undefined ? efforts : meta.supportedReasoningEfforts,
+        defaultReasoningEffort,
+        contextLength: entry.limit?.context ?? meta.contextLength,
+        maxOutputTokens: entry.limit?.output ?? meta.maxOutputTokens,
+        supportsTemperature: entry.capabilities?.temperature ?? meta.supportsTemperature,
+        toolCalling: entry.capabilities?.tools?.supported ?? meta.toolCalling,
+        sendThinkingParam: toggle ? true : rawEfforts !== undefined ? false : meta.sendThinkingParam,
+        supportsNoneEffort: rawEfforts !== undefined ? hasNone : meta.supportsNoneEffort,
+        thinkingToggle: reasoning ? toggle : meta.thinkingToggle,
+        thinkingBudget: budget?.max !== undefined ? budget : meta.thinkingBudget,
+        cost,
+    };
+}
+
+/**
+ * Resolve model metadata for the OpenCode Go / Zen vendors through the
+ * provider-list merge chain:
+ *
+ *   MODEL_OVERRIDES > OpenCode /models entry > models.dev catalog > defaults
+ *
+ * Callers must await ensureOpencodeApiModelsLoaded(providerId) (and
+ * ensureModelsDevLoaded) before calling for fresh provider-list data.
+ */
+export function resolveOpencodeModelMeta(providerId: ProviderId, modelId: string): ModelMeta {
+    const meta = applyProviderApiEntry(
+        resolveFromCatalog(providerId, modelId),
+        getOpencodeApiModelEntry(providerId, modelId)
+    );
+    return applyOverride(meta, MODEL_OVERRIDES[modelId]);
+}
+
+/**
+ * Resolve model metadata from the models.dev GLOBAL catalog entry by any ID
+ * form (fully qualified "owner/model", short ID, or suffix). Used by vendors
+ * whose own API publishes a model list without capabilities (Cline Pass) or
+ * with partial capabilities (Ollama Cloud) — the global entry fills the gaps
+ * with conservative defaults. No provider overlay and no MODEL_OVERRIDES
+ * (those are OpenCode-vendor-scoped).
+ */
+export function resolveGlobalModelMeta(modelId: string): ModelMeta {
+    const entry = lookupModelDevEntry(modelId);
+    const thinkingMode = entry ? inferThinkingMode(entry) : "switchable";
+    const rawEfforts = entry ? inferReasoningEfforts(entry) : undefined;
+    const supportedReasoningEfforts = (rawEfforts ?? []).filter((e) => e !== "none" && e !== "disabled");
+
+    return {
+        displayName: entry?.name ?? modelId,
+        vision: entry ? inferVision(entry) : false,
+        thinkingMode,
+        supportedReasoningEfforts,
+        defaultReasoningEffort: entry ? inferDefaultReasoningEffort(entry) : "enabled",
+        contextLength: entry?.limit?.context ?? DEFAULT_CONTEXT_LENGTH,
+        maxOutputTokens: entry?.limit?.output ?? DEFAULT_MAX_TOKENS,
+        apiMode: entry ? deduceApiModeFromFamily(modelId, entry) : "openai",
+        supportsTemperature: entry?.temperature ?? true,
+        toolCalling: entry?.tool_call ?? true,
+        baseUrl: "",
+        sendThinkingParam: entry ? inferThinkingToggle(entry) : false,
+        supportsNoneEffort: rawEfforts?.includes("none") ?? false,
+        thinkingToggle: entry ? inferThinkingToggle(entry) : false,
+        thinkingBudget: entry ? inferThinkingBudget(entry) : undefined,
+        status: entry?.status,
+        cost: entry?.cost ?? { cache_read: 0, input: 0, output: 0 },
+    };
+}
+
+/**
  * Build the reasoning effort enum (values/labels/descriptions/default) for a model.
  *
  * The "disabled" (no thinking) option is only offered when the model can
@@ -283,10 +407,10 @@ export function isModelDeprecated(providerId: ProviderId, modelId: string): bool
 }
 
 /**
- * Build a LanguageModelChatInformation entry (model picker) for a model.
+ * Build a LanguageModelChatInformation entry (model picker) from resolved
+ * metadata. Shared by the catalog-only and provider-list variants.
  */
-export function buildCatalogModelInfo(providerId: ProviderId, modelId: string): LanguageModelChatInformation {
-    const meta = resolveModelMeta(providerId, modelId);
+function buildModelInfoFromMeta(providerId: ProviderId, modelId: string, meta: ModelMeta): LanguageModelChatInformation {
     const label = PROVIDER_LABELS[providerId];
     // Deprecated models keep a visible marker when shown (opt-in setting)
     const deprecatedPrefix = meta.status === "deprecated" ? l10n("[Depr] ") : "";
@@ -328,14 +452,63 @@ export function buildCatalogModelInfo(providerId: ProviderId, modelId: string): 
 }
 
 /**
- * Build the OpenCodeGoModelItem request config for a model.
- * The provider (Go vs Zen) is resolved from the model ID.
+ * Build a LanguageModelChatInformation entry (model picker) for an OpenCode
+ * Go / Zen model through the provider-list merge chain. Callers must await
+ * ensureOpencodeApiModelsLoaded(providerId) first.
  */
-export function getCatalogModelConfig(modelId: string): OpenCodeGoModelItem {
-    const providerId = resolveProviderForModelId(modelId);
-    const meta = resolveModelMeta(providerId, modelId);
-    const override = MODEL_OVERRIDES[modelId];
+export function buildOpencodeModelInfo(providerId: ProviderId, modelId: string): LanguageModelChatInformation {
+    return buildModelInfoFromMeta(providerId, modelId, resolveOpencodeModelMeta(providerId, modelId));
+}
 
+/**
+ * Build the base picker entry for a model resolved from the models.dev
+ * GLOBAL catalog (resolveGlobalModelMeta). Used by vendors whose own API
+ * publishes a model list without capabilities (Cline Pass) or with partial
+ * capabilities (Ollama Cloud). Display fields are provided by the caller.
+ */
+export function buildGlobalModelInfo(
+    modelId: string,
+    meta: ModelMeta,
+    display: { family: string; detail: string; tooltip: string }
+): LanguageModelChatInformation {
+    const { enumValues, enumItemLabels, enumDescriptions, defaultEffort } = buildReasoningEnum(meta);
+    return {
+        id: modelId,
+        name: meta.displayName,
+        family: display.family,
+        version: "1.0.0",
+        detail: display.detail,
+        tooltip: display.tooltip,
+        maxInputTokens: meta.contextLength,
+        maxOutputTokens: meta.maxOutputTokens,
+        isUserSelectable: true,
+        capabilities: {
+            toolCalling: meta.toolCalling,
+            // Always declare imageInput=true so VS Code passes image data through.
+            // Non-vision models handle images via the ask_image tool proxy internally.
+            imageInput: true,
+        },
+        configurationSchema: {
+            properties: {
+                reasoningEffort: {
+                    type: "string",
+                    title: l10n("Reasoning Effort"),
+                    enum: enumValues,
+                    enumItemLabels: enumItemLabels,
+                    enumDescriptions: enumDescriptions,
+                    default: defaultEffort,
+                    group: "navigation",
+                },
+            },
+        },
+    } satisfies LanguageModelChatInformation;
+}
+
+/**
+ * Build the OpenCodeGoModelItem request config from resolved metadata.
+ * Shared by the catalog-only and provider-list variants.
+ */
+function buildModelConfig(modelId: string, meta: ModelMeta, override?: ModelMetaOverride): OpenCodeGoModelItem {
     const config: OpenCodeGoModelItem = {
         id: modelId,
         owned_by: "opencode",
@@ -367,4 +540,14 @@ export function getCatalogModelConfig(modelId: string): OpenCodeGoModelItem {
     }
 
     return config;
+}
+
+/**
+ * Build the OpenCodeGoModelItem request config for an OpenCode Go / Zen model
+ * through the provider-list merge chain. Callers must await
+ * ensureOpencodeApiModelsLoaded(providerId) (and ensureModelsDevLoaded) first.
+ */
+export function getOpencodeModelConfig(modelId: string): OpenCodeGoModelItem {
+    const providerId = resolveProviderForModelId(modelId);
+    return buildModelConfig(modelId, resolveOpencodeModelMeta(providerId, modelId), MODEL_OVERRIDES[modelId]);
 }

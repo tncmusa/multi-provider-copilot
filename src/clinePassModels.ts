@@ -1,123 +1,209 @@
 /**
  * Cline Pass model discovery and configuration.
  *
- * ClinePass exposes 11 open-weight models via a single OpenAI-compatible
- * Chat Completions endpoint at https://api.cline.bot/api/v1. The model IDs
- * use a `cline-pass/` prefix (e.g. `cline-pass/glm-5.2`).
+ * Cline Pass exposes its models via a single OpenAI-compatible Chat
+ * Completions endpoint at https://api.cline.bot/api/v1. The model list is
+ * fetched dynamically from `GET /v1/models` — a public endpoint (an API key
+ * is optional and only widens/narrows the list server-side) — with 1-minute
+ * caching.
  *
- * The underlying models overlap with the OpenCode Go catalog (same model
- * families from Z.ai, Moonshot, DeepSeek, MiniMax, MiMo, Qwen). Capabilities
- * (vision, reasoning, context length, thinking mode) are reused from the
- * OpenCode Go catalog entries for the equivalent underlying model.
+ * The endpoint publishes model IDs only (`owner/model` slugs, e.g.
+ * `deepseek/deepseek-v4.1-flash-1017`) — no capabilities. Per the
+ * extension-wide source policy, the provider's list is the source of
+ * availability, and per-model capabilities (reasoning options, context
+ * limits, vision, tool calling) are resolved from the models.dev GLOBAL
+ * catalog entries (resolveGlobalModelMeta) with conservative defaults for
+ * models the catalog does not know.
  *
- * Key differences from OpenCode Go:
- * - Base URL: https://api.cline.bot/api/v1 (vs opencode.ai/zen/go/v1/)
- * - API mode: always "openai" (ClinePass has no Anthropic or Responses endpoints)
- * - Model ID sent to API: the full `cline-pass/...` slug
- * - No `extra` request body parameters (e.g. `reasoning_split` is Anthropic-only)
- * - No `/models` availability filter endpoint (model list is hardcoded)
+ * Model IDs use a `cline-pass/` prefix in the VS Code model picker
+ * (e.g. `cline-pass/deepseek/deepseek-v4.1-flash-1017`); the prefix is
+ * stripped before sending the provider's own slug to the API.
+ *
+ * List filtering rules (observed on the live endpoint):
+ * - `:batch` variants are dropped (batch-API duplicates of interactive models)
+ * - `~`-prefixed entries are dropped (internal "latest" routing aliases)
+ * - non-text models (e.g. `openai/gpt-audio`) are dropped
+ * - `:free` variants are kept (real free-tier chat models)
  */
 
 import type { LanguageModelChatInformation } from "vscode";
 import type { BaseModelItem } from "./baseProvider";
-import { buildCatalogModelInfo, resolveModelMeta } from "./catalogModels";
+import { buildGlobalModelInfo, resolveGlobalModelMeta } from "./catalogModels";
 import { ensureModelsDevLoaded } from "./modelsDev";
+import { logger } from "./logger";
 
 /** Cline Pass API base URL. */
 export const CLINE_PASS_BASE_URL = "https://api.cline.bot/api/v1";
 
-/**
- * Mapping of ClinePass model IDs to their underlying OpenCode Go catalog model IDs.
- * Each ClinePass model shares the same underlying model as its OpenCode Go counterpart;
- * capabilities are reused from the catalog entry for the underlying ID.
- */
-const CLINE_PASS_MODELS: Record<string, string> = {
-    "cline-pass/glm-5.2": "glm-5.2",
-    "cline-pass/glm-5.3": "glm-5.3",
-    "cline-pass/glm-5.3-flash": "glm-5.3-flash",
-    "cline-pass/kimi-k3": "kimi-k3",
-    "cline-pass/kimi-k2.7-code": "kimi-k2.7-code",
-    "cline-pass/kimi-k2.6": "kimi-k2.6",
-    "cline-pass/deepseek-v4-pro": "deepseek-v4-pro",
-    "cline-pass/deepseek-v4-flash": "deepseek-v4-flash",
-    "cline-pass/mimo-v2.5": "mimo-v2.5",
-    "cline-pass/mimo-v2.5-pro": "mimo-v2.5-pro",
-    "cline-pass/minimax-m3": "minimax-m3",
-    "cline-pass/qwen3.7-max": "qwen3.7-max",
-    "cline-pass/qwen3.7-plus": "qwen3.7-plus",
-};
+/** Prefix used for all Cline Pass model IDs in the VS Code model picker. */
+const CLINE_PASS_PREFIX = "cline-pass/";
+
+/** Cache TTL for the model list (1 minute). */
+const CACHE_TTL_MS = 60 * 1000;
+
+// ── Types for the Cline /models response ──
+
+/** A single model entry from the Cline /models endpoint (OpenAI list item). */
+interface ClineModelEntry {
+    id: string;
+    object?: string;
+    created?: number;
+    owned_by?: string;
+}
+
+/** Top-level /models response. */
+interface ClineModelsResponse {
+    object?: string;
+    data?: ClineModelEntry[];
+}
+
+// ── Module-level cache ──
+let cachedEntries: ClineModelEntry[] | null = null;
+let cacheTimestamp = 0;
+
+// ── Model ID helpers ──
 
 /**
- * Get all ClinePass model IDs.
+ * Strip the `cline-pass/` prefix to get the API-level model ID
+ * (the provider's own `owner/model` slug).
  */
-export function getClinePassModelIds(): string[] {
-    return Object.keys(CLINE_PASS_MODELS);
+export function stripClinePassPrefix(modelId: string): string {
+    return modelId.startsWith(CLINE_PASS_PREFIX) ? modelId.slice(CLINE_PASS_PREFIX.length) : modelId;
 }
 
 /**
- * Check whether a model ID belongs to the ClinePass provider.
+ * Add the `cline-pass/` prefix to an API-level model ID.
+ */
+function addClinePassPrefix(apiModelId: string): string {
+    return CLINE_PASS_PREFIX + apiModelId;
+}
+
+/**
+ * Check whether a model ID belongs to the Cline Pass provider.
  */
 export function isClinePassModel(modelId: string): boolean {
-    return modelId in CLINE_PASS_MODELS;
+    return modelId.startsWith(CLINE_PASS_PREFIX);
+}
+
+// ── Model list fetching ──
+
+/**
+ * Whether a Cline list entry should appear in the picker.
+ * Drops `:batch` variants, `~`-prefixed internal aliases, and non-text models.
+ */
+function isSelectableClineChatModel(entry: ClineModelEntry): boolean {
+    const id = entry.id;
+    if (!id || typeof id !== "string") {
+        return false;
+    }
+    if (id.endsWith(":batch")) {
+        return false;
+    }
+    if (id.startsWith("~")) {
+        return false;
+    }
+    // Audio/media generation models are not chat models
+    if (/gpt-audio/i.test(id)) {
+        return false;
+    }
+    return true;
 }
 
 /**
- * Resolve the underlying OpenCode Go catalog model ID for a ClinePass model ID.
+ * Fetch the model list from the Cline API. Anonymous requests receive the
+ * public catalog; an API key may widen/narrow the list server-side.
+ * Returns an empty array on failure (silent degradation).
  */
-export function resolveClinePassUnderlyingId(modelId: string): string | undefined {
-    return CLINE_PASS_MODELS[modelId];
+async function fetchClinePassModels(apiKey?: string): Promise<ClineModelEntry[]> {
+    const url = `${CLINE_PASS_BASE_URL.replace(/\/+$/, "")}/models`;
+    try {
+        const headers: Record<string, string> = {};
+        if (apiKey) {
+            headers.Authorization = `Bearer ${apiKey}`;
+        }
+        const response = await fetch(url, { headers, signal: AbortSignal.timeout(15000) });
+        if (!response.ok) {
+            throw new Error(`Cline model list error: [${response.status}] ${response.statusText}`);
+        }
+        const body = (await response.json()) as ClineModelsResponse;
+        const entries = (body.data ?? []).filter(isSelectableClineChatModel);
+        logger.info("clinepass.models.fetch", {
+            url,
+            authenticated: !!apiKey,
+            totalCount: body.data?.length ?? 0,
+            filteredCount: entries.length,
+        });
+        return entries;
+    } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+            logger.warn("clinepass.models.fetch.timeout", { url });
+        } else {
+            logger.warn("clinepass.models.fetch.failed", {
+                url,
+                error: err instanceof Error ? err.message : String(err),
+            });
+        }
+        return [];
+    }
 }
 
 /**
- * Build a LanguageModelChatInformation entry for a ClinePass model.
- *
- * Capabilities (reasoning enum, vision, context limits, tool calling) are
- * reused from the OpenCode Go catalog entry for the underlying model.
- * The display fields (family, detail, tooltip) are overridden for ClinePass.
+ * Get the Cline model list with 1-minute caching.
+ * Keeps the stale cache when a refresh fails.
  */
-export function buildClinePassModelInfo(modelId: string): LanguageModelChatInformation | undefined {
-    const underlyingId = CLINE_PASS_MODELS[modelId];
-    if (!underlyingId) {
-        return undefined;
+async function getClinePassModels(apiKey?: string): Promise<ClineModelEntry[]> {
+    const now = Date.now();
+    if (cachedEntries !== null && now - cacheTimestamp < CACHE_TTL_MS) {
+        return cachedEntries;
     }
 
-    // Build from the OpenCode Go catalog to reuse capabilities and reasoning enum
-    const info = buildCatalogModelInfo("opencode-go", underlyingId);
+    const entries = await fetchClinePassModels(apiKey);
+    if (entries.length > 0) {
+        cachedEntries = entries;
+        cacheTimestamp = now;
+    }
+    return entries.length > 0 ? entries : (cachedEntries ?? []);
+}
 
-    // Override ClinePass-specific display fields
-    return {
-        ...info,
-        id: modelId,
+/**
+ * Clear the cached model list (for forced refresh).
+ */
+export function clearClinePassModelCache(): void {
+    cachedEntries = null;
+    cacheTimestamp = 0;
+}
+
+// ── Model info / config builders ──
+
+/**
+ * Build a LanguageModelChatInformation entry from a Cline model entry.
+ * Capabilities come from the models.dev global catalog entry for the
+ * provider's `owner/model` ID (conservative defaults when unknown).
+ */
+function buildClinePassModelInfo(entry: ClineModelEntry): LanguageModelChatInformation {
+    const meta = resolveGlobalModelMeta(entry.id);
+    return buildGlobalModelInfo(addClinePassPrefix(entry.id), meta, {
         family: "ClinePass",
         detail: "Cline Pass",
         tooltip: "Cline Pass",
-    };
+    });
 }
 
 /**
- * Build the BaseModelItem request config for a ClinePass model.
+ * Build the BaseModelItem request config from a Cline model entry.
  *
- * Capabilities are reused from the OpenCode Go catalog, but:
- * - `apiMode` is always "openai" (ClinePass is OpenAI-compatible only)
+ * Capabilities are resolved from the models.dev global catalog, but:
+ * - `apiMode` is always "openai" (Cline Pass is OpenAI-compatible only)
  * - `baseUrl` is always the Cline Pass endpoint
- * - `id` is the full `cline-pass/...` slug (as expected by the Cline API)
- * - No `extra` parameters (e.g. `reasoning_split` is Anthropic-only and
- *   does not apply to ClinePass's OpenAI Chat Completions endpoint)
+ * - `id` is the provider's own `owner/model` slug (prefix stripped)
+ * - No `extra` parameters and no `thinking` body param (the Cline endpoint
+ *   accepts the standard OpenAI shape only)
  */
-export async function getClinePassModelConfig(modelId: string): Promise<BaseModelItem | undefined> {
-    const underlyingId = CLINE_PASS_MODELS[modelId];
-    if (!underlyingId) {
-        return undefined;
-    }
-
-    // Ensure the catalog is loaded so resolveModelMeta returns real metadata
-    // rather than conservative defaults. Degrades gracefully if unavailable.
-    await ensureModelsDevLoaded();
-
-    const meta = resolveModelMeta("opencode-go", underlyingId);
+function buildClinePassModelConfig(entry: ClineModelEntry): BaseModelItem {
+    const meta = resolveGlobalModelMeta(entry.id);
 
     const config: BaseModelItem = {
-        id: modelId,
+        id: entry.id, // API-level ID (without cline-pass/ prefix)
         displayName: meta.displayName,
         baseUrl: CLINE_PASS_BASE_URL,
         apiMode: "openai",
@@ -143,16 +229,47 @@ export async function getClinePassModelConfig(modelId: string): Promise<BaseMode
 }
 
 /**
- * Get all ClinePass model entries for the model picker.
+ * Build the BaseModelItem request config for a Cline Pass model by its
+ * VS Code model ID. The optional API key widens the cached list with
+ * account-granted models.
  */
-export async function buildClinePassModelInfos(): Promise<LanguageModelChatInformation[]> {
-    const ids = getClinePassModelIds();
-    const infos: LanguageModelChatInformation[] = [];
-    for (const id of ids) {
-        const info = buildClinePassModelInfo(id);
-        if (info) {
-            infos.push(info);
-        }
+export async function getClinePassModelConfig(modelId: string, apiKey?: string): Promise<BaseModelItem | undefined> {
+    if (!isClinePassModel(modelId)) {
+        return undefined;
     }
+
+    const apiModelId = stripClinePassPrefix(modelId);
+    // Ensure the catalog is loaded so resolveGlobalModelMeta returns real
+    // metadata rather than conservative defaults.
+    await ensureModelsDevLoaded();
+    const entries = await getClinePassModels(apiKey);
+    const entry = entries.find((e) => e.id === apiModelId);
+    if (!entry) {
+        logger.warn("clinepass.model.not-found", { modelId, apiModelId });
+        return undefined;
+    }
+
+    return buildClinePassModelConfig(entry);
+}
+
+/**
+ * Get all Cline Pass model entries for the model picker.
+ * Fetches the live model list from the Cline API with 1-minute caching.
+ */
+export async function buildClinePassModelInfos(apiKey?: string): Promise<LanguageModelChatInformation[]> {
+    // Ensure the catalog is loaded so capability resolution has real data.
+    await ensureModelsDevLoaded();
+    const entries = await getClinePassModels(apiKey);
+    if (entries.length === 0) {
+        logger.warn("clinepass.models.empty", {});
+        return [];
+    }
+
+    const infos = entries.map(buildClinePassModelInfo);
+    logger.info("clinepass.models.discovery", {
+        action: "loaded",
+        count: infos.length,
+        authenticated: !!apiKey,
+    });
     return infos;
 }

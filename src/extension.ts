@@ -5,6 +5,8 @@ import { OllamaCloudChatModelProvider } from "./ollamaCloudProvider";
 import { NanoGptChatModelProvider } from "./nanoGptProvider";
 import { NeuralwattChatModelProvider } from "./neuralwattProvider";
 import { clearNeuralwattModelCache } from "./neuralwattModels";
+import { clearClinePassModelCache } from "./clinePassModels";
+import { clearOllamaCloudModelCache } from "./ollamaCloudModels";
 import { initStatusBar } from "./statusBar";
 import { logger } from "./logger";
 import { l10n, l10nFormat } from "./localize";
@@ -137,6 +139,8 @@ export function activate(context: vscode.ExtensionContext) {
                 // dummy silent option, not used
                 resetAutoDiscoveryState();
                 clearNeuralwattModelCache();
+                clearClinePassModelCache();
+                clearOllamaCloudModelCache();
                 await prepareLanguageModelChatInformation({ silent: true }, new vscode.CancellationTokenSource().token, context.secrets);
                 vscode.window.showInformationMessage(l10n("OpenCode Go model list updated successfully."));
             } catch (error) {

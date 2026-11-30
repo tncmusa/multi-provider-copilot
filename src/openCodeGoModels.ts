@@ -2,9 +2,9 @@ import * as vscode from "vscode";
 import { CancellationToken, LanguageModelChatInformation, PrepareLanguageModelChatModelOptions } from "vscode";
 
 import { logger } from "./logger";
-import { getApiModelIds, clearApiModelCache } from "./apiModelList";
+import { getApiModelIds, ensureOpencodeApiModelsLoaded, clearOpencodeApiModelsCache } from "./opencodeApiModels";
 import { ensureModelsDevLoaded, clearModelsDevCache, getCatalogProviderModelIds } from "./modelsDev";
-import { buildCatalogModelInfo, isModelDeprecated } from "./catalogModels";
+import { buildOpencodeModelInfo, isModelDeprecated } from "./catalogModels";
 import { delay } from "./utils";
 
 const GO_PROVIDER_ID = "opencode-go";
@@ -38,23 +38,28 @@ async function runCatalogPass(secrets: vscode.SecretStorage): Promise<LanguageMo
         return null;
     }
 
-    // Optionally filter against the actual API model list
-    let availableIds = catalogIds;
+    // The provider's own model list is the primary capability source; the
+    // public /models endpoint needs no API key, so the availability filter
+    // works even before a key is configured.
+    const apiKey = await secrets.get("opencodego.apiKey");
     const config = vscode.workspace.getConfiguration();
     const enableAutoDiscovery = config.get<boolean>("opencodego.enableAutoModelDiscovery", true);
+    let availableIds = catalogIds;
     if (enableAutoDiscovery) {
-        const apiKey = await secrets.get("opencodego.apiKey");
         const apiModelIds = await getApiModelIds(apiKey);
         if (apiModelIds.size > 0) {
             availableIds = catalogIds.filter((id) => apiModelIds.has(id));
         }
+    } else {
+        // Availability filter disabled — still load the list for capabilities.
+        await ensureOpencodeApiModelsLoaded(GO_PROVIDER_ID, apiKey);
     }
 
     // Drop deprecated models from the picker unless the user opts in to see them
     const showDeprecated = vscode.workspace.getConfiguration().get<boolean>("opencodego.showDeprecatedModels", false);
     const infos = availableIds
         .filter((id) => showDeprecated || !isModelDeprecated(GO_PROVIDER_ID, id))
-        .map((id) => buildCatalogModelInfo(GO_PROVIDER_ID, id));
+        .map((id) => buildOpencodeModelInfo(GO_PROVIDER_ID, id));
 
     logger.info("models.discovery", {
         action: "catalog_loaded",
@@ -78,7 +83,7 @@ export function resetAutoDiscoveryState(): void {
     cachedDiscoveredInfos = null;
     cachedZenInfos = null;
     lastZenUpdate = 0;
-    clearApiModelCache();
+    clearOpencodeApiModelsCache();
     clearModelsDevCache();
     logger.info("models.discovery", {
         action: "reset",
@@ -102,11 +107,14 @@ async function fetchZenFreeModelsCached(
 
     try {
         await ensureModelsDevLoaded();
+        // The console-tier model list is the primary capability source for
+        // Zen free models (same merge chain as Go models).
+        await ensureOpencodeApiModelsLoaded(ZEN_PROVIDER_ID);
         const showDeprecated = vscode.workspace.getConfiguration().get<boolean>("opencodego.showDeprecatedModels", false);
         const zenIds = getCatalogProviderModelIds(ZEN_PROVIDER_ID)
             .filter((id) => id.endsWith("-free"))
             .filter((id) => showDeprecated || !isModelDeprecated(ZEN_PROVIDER_ID, id));
-        const zenInfos = zenIds.map((id) => buildCatalogModelInfo(ZEN_PROVIDER_ID, id));
+        const zenInfos = zenIds.map((id) => buildOpencodeModelInfo(ZEN_PROVIDER_ID, id));
         cachedZenInfos = zenInfos;
         lastZenUpdate = Date.now();
         if (zenInfos.length > 0) {

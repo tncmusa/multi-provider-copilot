@@ -4,9 +4,10 @@ import * as vscode from "vscode";
 import { getGitDiff, getRecentCommits } from "./gitUtils";
 import { OpenaiApi } from "../openai/openaiApi";
 import { AnthropicApi } from "../anthropic/anthropicApi";
-import { getCatalogModelConfig, resolveProviderForModelId } from "../catalogModels";
+import { getOpencodeModelConfig, resolveProviderForModelId } from "../catalogModels";
 import { deriveOpencodeSessionIdFromText } from "../opencodeSession";
-import { getCatalogProviderBaseUrl } from "../modelsDev";
+import { ensureOpencodeApiModelsLoaded } from "../opencodeApiModels";
+import { ensureModelsDevLoaded, getCatalogProviderBaseUrl } from "../modelsDev";
 import { logger } from "../logger";
 import { l10n } from "../localize";
 import type { OpenCodeGoModelItem } from "../types";
@@ -223,10 +224,16 @@ async function performCommitMsgGeneration(secrets: vscode.SecretStorage, gitDiff
 
         // Use model from config or default to deepseek-v4-flash
         const commitModelId = config.get<string>("opencodego.commitModel", "deepseek-v4-flash");
+        // Load the provider's own model list so capabilities come from the
+        // primary source (models.dev catalog remains the fallback).
+        await Promise.all([
+            ensureOpencodeApiModelsLoaded(resolveProviderForModelId(commitModelId)),
+            ensureModelsDevLoaded(),
+        ]);
         // Fetch full model config (apiMode, max_completion_tokens, extra, etc.)
         // Shallow copy to avoid mutating the shared resolved config.
         const selectedModel: OpenCodeGoModelItem = {
-            ...getCatalogModelConfig(commitModelId)
+            ...getOpencodeModelConfig(commitModelId)
         };
         // Commit messages are simple tasks — disable thinking to speed up generation.
         selectedModel.enable_thinking = false;

@@ -99,11 +99,18 @@ export class NanoGptChatModelProvider extends BaseChatModelProvider<BaseModelIte
         if (effort) {
             if (effort === "disabled") {
                 if (um.thinkingMode !== "always") {
-                    // NanoGPT uses reasoning_effort: "none" to disable reasoning.
-                    // Keep enable_thinking=true so prepareRequestBody sends the field.
-                    um.enable_thinking = true;
                     um.include_reasoning_in_request = false;
-                    um.reasoning_effort = "none";
+                    if (um.supportsNoneEffort === true) {
+                        // NanoGPT disables reasoning via reasoning_effort: "none".
+                        // Keep enable_thinking=true so prepareRequestBody sends the field.
+                        um.enable_thinking = true;
+                        um.reasoning_effort = "none";
+                    } else {
+                        // The model's published efforts have no "none" level —
+                        // omit the field and accept the model's default behavior.
+                        um.enable_thinking = false;
+                        um.reasoning_effort = undefined;
+                    }
                 } else {
                     um.enable_thinking = true;
                     um.include_reasoning_in_request = true;

@@ -3,15 +3,17 @@
  *
  * Integrates Ollama Cloud models into GitHub Copilot Chat via the VS Code
  * Language Model API. Ollama Cloud exposes open-weight models through a
- * single OpenAI-compatible Chat Completions endpoint at
- * https://ollama.com/api.
+ * single Ollama-native Chat endpoint at https://ollama.com/api; the model
+ * list and capability flags (thinking/tools/vision) are discovered
+ * dynamically from the provider's `GET /api/tags` endpoint.
  *
  * This provider extends BaseChatModelProvider which owns the shared request
  * lifecycle (timeout, cancellation, retry, base URL validation, headers,
  * delay, generic error handling, and the ask_image vision proxy loop).
- * Ollama Cloud-specific behavior: model discovery (hardcoded model list),
- * authentication (separate secret key), and the OpenAI Chat Completions
- * dispatch (always apiMode "openai", no Anthropic/Responses endpoints).
+ * Ollama Cloud-specific behavior: dynamic model discovery from the Ollama
+ * API, authentication (separate secret key), and the Ollama-native request
+ * dispatch (`options`/`think`, NDJSON streaming — always apiMode "openai"
+ * for message conversion, no Anthropic/Responses endpoints).
  */
 
 import * as vscode from "vscode";
@@ -99,7 +101,8 @@ export class OllamaCloudChatModelProvider extends BaseChatModelProvider<BaseMode
 
     /**
      * Get the list of available Ollama Cloud language models.
-     * Models are hardcoded; capabilities are reused from the OpenCode Go catalog.
+     * Models and capability flags are fetched dynamically from the provider's
+     * /api/tags endpoint; limits fall back to the models.dev global catalog.
      */
     async provideLanguageModelChatInformation(
         _options: PrepareLanguageModelChatModelOptions,

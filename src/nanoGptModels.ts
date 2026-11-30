@@ -206,11 +206,13 @@ function reasoningEffortDescription(effort: string): string {
 /**
  * Build the reasoning effort enum for a model from its NanoGPT capabilities.
  *
- * Rules:
- * - If the model has `reasoning_efforts` array, use those values directly.
- * - If the model has `capabilities.reasoning: true` but no explicit efforts,
- *   provide a simple "disabled"/"enabled" toggle.
- * - If the model has `capabilities.reasoning: false`, only "disabled" is available.
+ * Rules (provider-exact — the `reasoning_efforts` list is the contract):
+ * - If the model has `reasoning_efforts`, those values are the enum.
+ *   "disabled" is offered ONLY when the list includes "none" — models
+ *   without it (e.g. glm-5.3-flash: [low,high,max]) cannot turn thinking off.
+ * - `capabilities.reasoning: true` without explicit efforts → "enabled"
+ *   only (the provider publishes no effort control; no param is sent).
+ * - `capabilities.reasoning: false` → "disabled" only.
  * - `:thinking` suffix models default to thinking enabled.
  */
 function buildReasoningEnum(entry: NanoGptModelEntry): {
@@ -222,19 +224,26 @@ function buildReasoningEnum(entry: NanoGptModelEntry): {
     const isThinkingSuffix = entry.id.endsWith(":thinking");
     const hasReasoning = entry.capabilities.reasoning;
 
-    // If the API provides explicit reasoning_efforts, use them
+    // If the API provides explicit reasoning_efforts, use them exactly.
     if (entry.reasoning_efforts && entry.reasoning_efforts.length > 0) {
         const efforts = entry.reasoning_efforts;
         const hasNone = efforts.includes("none");
 
-        // Build enum: "disabled" maps to "none" if present, otherwise add "disabled" at front
+        // "none" is represented by the picker's "disabled" option
         const enumValues = hasNone
-            ? efforts.map((e) => e === "none" ? "disabled" : e)
-            : ["disabled", ...efforts];
+            ? efforts.map((e) => (e === "none" ? "disabled" : e))
+            : [...efforts];
 
-        const defaultEffort = isThinkingSuffix
-            ? (efforts.find((e) => e !== "none") ?? efforts[efforts.length - 1])
-            : "disabled";
+        let defaultEffort: string;
+        if (isThinkingSuffix) {
+            defaultEffort = efforts.find((e) => e !== "none") ?? efforts[efforts.length - 1];
+        } else if (hasNone) {
+            // Non-:thinking models with a "none" level default to thinking off
+            defaultEffort = "disabled";
+        } else {
+            // No "none" level — default to the highest published effort
+            defaultEffort = efforts[efforts.length - 1];
+        }
 
         return {
             enumValues,
@@ -244,13 +253,14 @@ function buildReasoningEnum(entry: NanoGptModelEntry): {
         };
     }
 
-    // No explicit efforts — use simple toggle based on reasoning capability
+    // No explicit efforts — the provider publishes no effort control.
     if (hasReasoning) {
+        // :thinking variants force thinking; others follow the server default.
         return {
-            enumValues: ["disabled", "enabled"],
-            enumItemLabels: ["Disabled", "Thinking"],
-            enumDescriptions: ["Do not enable thinking", "Enable thinking"],
-            defaultEffort: isThinkingSuffix ? "enabled" : "disabled",
+            enumValues: ["enabled"],
+            enumItemLabels: ["Thinking"],
+            enumDescriptions: ["Enable thinking"],
+            defaultEffort: "enabled",
         };
     }
 
@@ -311,30 +321,33 @@ function buildNanoGptModelInfo(entry: NanoGptModelEntry): LanguageModelChatInfor
 function buildNanoGptModelConfig(entry: NanoGptModelEntry): BaseModelItem {
     const isThinkingSuffix = entry.id.endsWith(":thinking");
     const hasReasoning = entry.capabilities.reasoning;
+    const efforts = entry.reasoning_efforts;
+    // Only models whose published efforts include "none" can disable thinking
+    // via reasoning_effort: "none".
+    const canDisable = efforts?.includes("none") ?? false;
 
     // Determine thinking mode:
-    // - "switchable" if the model has reasoning_efforts including "none"
+    // - "switchable" if the model has a "none" reasoning effort
     //   (user can turn it off via the picker)
     // - "always" only if reasoning is on AND there's no "none" option
     //   (e.g. a :thinking model that cannot be disabled)
     let thinkingMode: BaseModelItem["thinkingMode"] = "switchable";
-    const canDisable = entry.reasoning_efforts?.includes("none") ?? false;
     if (hasReasoning && isThinkingSuffix && !canDisable) {
         thinkingMode = "always";
     }
 
     // Determine default reasoning effort:
     // - :thinking models default to the first non-"none" effort
-    // - non-:thinking models default to "none" (disabled)
+    // - non-:thinking models with "none" default to "none" (thinking off)
+    // - models without "none" send no effort (the server default applies)
     let defaultEffort: string | undefined;
-    if (hasReasoning && entry.reasoning_efforts && entry.reasoning_efforts.length > 0) {
+    if (hasReasoning && efforts && efforts.length > 0) {
         if (isThinkingSuffix) {
-            const nonNone = entry.reasoning_efforts.find((e) => e !== "none");
+            const nonNone = efforts.find((e) => e !== "none");
             if (nonNone) {
                 defaultEffort = nonNone;
             }
-        } else {
-            // Non-:thinking model with reasoning capability: default to "none"
+        } else if (canDisable) {
             defaultEffort = "none";
         }
     }
@@ -351,6 +364,9 @@ function buildNanoGptModelConfig(entry: NanoGptModelEntry): BaseModelItem {
         include_reasoning_in_request: isThinkingSuffix,
         supportsTemperature: true,
         thinkingMode,
+        // Guards applyRequestOptions: "disabled" only maps to
+        // reasoning_effort: "none" when the provider publishes that level.
+        supportsNoneEffort: canDisable,
     };
 
     if (defaultEffort) {

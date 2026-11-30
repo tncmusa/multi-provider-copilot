@@ -1,162 +1,374 @@
 /**
  * Ollama Cloud model discovery and configuration.
  *
- * Ollama Cloud exposes open-weight models via an OpenAI-compatible
- * Chat Completions endpoint at https://ollama.com/api. The model IDs
- * use an `ollama-cloud/` prefix (e.g. `ollama-cloud/gpt-oss:120b`).
+ * Ollama Cloud exposes open-weight models via an Ollama-native Chat endpoint
+ * at https://ollama.com/api. The model list is fetched dynamically from the
+ * provider's own `GET /api/tags` endpoint (public) with 1-minute caching.
+ * Each entry carries the provider's capability flags:
  *
- * The underlying models overlap with the OpenCode Go catalog for many
- * models (GLM, DeepSeek, Kimi, MiniMax, Qwen). Capabilities (vision,
- * reasoning, context length, thinking mode) are reused from the
- * OpenCode Go catalog entries for the equivalent underlying model.
- * For models unique to Ollama Cloud (GPT-OSS, Gemma, Nemotron, Mistral),
- * capabilities are resolved from the global models.dev catalog.
+ *   capabilities: ["completion", "thinking", "tools", "vision"]
+ *
+ * Per the extension-wide source policy, those flags are the PRIMARY source
+ * for thinking toggle / tool calling / vision. Fields the provider does not
+ * publish (context limits, effort levels) fall back to the models.dev
+ * GLOBAL catalog entries, resolved by normalized model name
+ * (e.g. `deepseek-v4.1-flash:1017` → `deepseek-v4.1-flash-1017`), with
+ * conservative defaults when the catalog does not know the model.
+ *
+ * Model IDs use an `ollama-cloud/` prefix in the VS Code model picker
+ * (e.g. `ollama-cloud/gpt-oss:120b`); the prefix is stripped before sending
+ * the model name to the API.
  *
  * Key differences from OpenCode Go:
  * - Base URL: https://ollama.com/api (vs opencode.ai/zen/go/v1/)
- * - API mode: always "openai" (Ollama Cloud is OpenAI-compatible only)
+ * - API mode: always "openai" (message conversion; the request body itself
+ *   is Ollama-native with `options`/`think` — see ollamaCloudProvider)
  * - Model ID sent to API: stripped of `ollama-cloud/` prefix
  * - No `extra` request body parameters
- * - No `/models` availability filter endpoint (model list is hardcoded)
  */
 
 import type { LanguageModelChatInformation } from "vscode";
 import type { BaseModelItem } from "./baseProvider";
-import { buildCatalogModelInfo, resolveModelMeta } from "./catalogModels";
-import { ensureModelsDevLoaded } from "./modelsDev";
+import { resolveGlobalModelMeta, type ModelMeta } from "./catalogModels";
+import { ensureModelsDevLoaded, lookupModelDevEntry } from "./modelsDev";
+import { l10n } from "./localize";
+import { logger } from "./logger";
 
 /** Ollama Cloud API base URL. */
 export const OLLAMA_CLOUD_BASE_URL = "https://ollama.com/api";
 
-/**
- * Mapping of Ollama Cloud model IDs to their capability source.
- *
- * Each entry maps an `ollama-cloud/` prefixed ID to:
- *   - provider:  the models.dev provider to resolve capabilities from
- *   - sourceId:  the model ID within that provider (or global catalog)
- *
- * For models that overlap with OpenCode Go, capabilities are reused from
- * the "opencode-go" provider. For Ollama-unique models, the global
- * models.dev catalog is used as the capability source.
- */
-const OLLAMA_CLOUD_MODELS: Record<string, { provider: "opencode-go"; sourceId: string }> = {
-    // ── Models overlapping with OpenCode Go ──
-    "ollama-cloud/deepseek-v4-pro":    { provider: "opencode-go", sourceId: "deepseek-v4-pro" },
-    "ollama-cloud/deepseek-v4-flash":  { provider: "opencode-go", sourceId: "deepseek-v4-flash" },
-    "ollama-cloud/glm-5.2":            { provider: "opencode-go", sourceId: "glm-5.2" },
-    "ollama-cloud/glm-5.1":            { provider: "opencode-go", sourceId: "glm-5.1" },
-    "ollama-cloud/kimi-k3":            { provider: "opencode-go", sourceId: "kimi-k3" },
-    "ollama-cloud/kimi-k2.7-code":     { provider: "opencode-go", sourceId: "kimi-k2.7-code" },
-    "ollama-cloud/kimi-k2.6":          { provider: "opencode-go", sourceId: "kimi-k2.6" },
-    "ollama-cloud/minimax-m3":         { provider: "opencode-go", sourceId: "minimax-m3" },
-    "ollama-cloud/minimax-m2.7":       { provider: "opencode-go", sourceId: "minimax-m2.7" },
-    "ollama-cloud/qwen3.5":            { provider: "opencode-go", sourceId: "qwen3.5-plus" },
-    "ollama-cloud/nemotron-3-super":   { provider: "opencode-go", sourceId: "nemotron-3-super" },
+/** Prefix used for all Ollama Cloud model IDs in the VS Code model picker. */
+const OLLAMA_CLOUD_PREFIX = "ollama-cloud/";
 
-    // ── Ollama Cloud exclusives (resolved from global models.dev catalog) ──
-    // These models exist in the global catalog but not in the opencode-go provider.
-    // resolveModelMeta falls back to global lookup when the provider entry is absent.
-    "ollama-cloud/gpt-oss:120b":       { provider: "opencode-go", sourceId: "gpt-oss" },
-    "ollama-cloud/gemma4:31b":         { provider: "opencode-go", sourceId: "gemma4" },
-    "ollama-cloud/nemotron-3-ultra":   { provider: "opencode-go", sourceId: "nemotron-3-ultra" },
-    "ollama-cloud/mistral-large-3":    { provider: "opencode-go", sourceId: "mistral-large-3" },
-};
+/** Cache TTL for the model list (1 minute). */
+const CACHE_TTL_MS = 60 * 1000;
+
+/** Effort levels the Ollama `think` parameter accepts as strings. */
+const OLLAMA_THINK_LEVELS = new Set(["low", "medium", "high", "max"]);
+
+// ── Types for the Ollama /api/tags response ──
+
+/** A single model entry from the Ollama Cloud /api/tags endpoint. */
+interface OllamaTagsEntry {
+    /** Model name as sent to the API (e.g. "deepseek-v4.1-flash:1017"). */
+    name: string;
+    model?: string;
+    modified_at?: string;
+    size?: number;
+    digest?: string;
+    details?: Record<string, unknown>;
+    /** Provider-published capability flags: "completion" | "thinking" | "tools" | "vision" | ... */
+    capabilities?: string[];
+}
+
+/** Top-level /api/tags response. */
+interface OllamaTagsResponse {
+    models?: OllamaTagsEntry[];
+}
+
+// ── Module-level cache ──
+let cachedEntries: OllamaTagsEntry[] | null = null;
+let cacheTimestamp = 0;
+
+// ── Model ID helpers ──
 
 /**
  * Strip the `ollama-cloud/` prefix to get the API model ID sent to Ollama Cloud.
  */
 export function ollamaCloudApiModelId(modelId: string): string {
-    return modelId.startsWith("ollama-cloud/") ? modelId.slice("ollama-cloud/".length) : modelId;
+    return modelId.startsWith(OLLAMA_CLOUD_PREFIX) ? modelId.slice(OLLAMA_CLOUD_PREFIX.length) : modelId;
 }
 
 /**
- * Get all Ollama Cloud model IDs.
+ * Add the `ollama-cloud/` prefix to an API-level model name.
  */
-export function getOllamaCloudModelIds(): string[] {
-    return Object.keys(OLLAMA_CLOUD_MODELS);
+function addOllamaCloudPrefix(apiModelId: string): string {
+    return OLLAMA_CLOUD_PREFIX + apiModelId;
 }
 
 /**
  * Check whether a model ID belongs to the Ollama Cloud provider.
  */
 export function isOllamaCloudModel(modelId: string): boolean {
-    return modelId in OLLAMA_CLOUD_MODELS;
+    return modelId.startsWith(OLLAMA_CLOUD_PREFIX);
+}
+
+// ── Model list fetching ──
+
+/**
+ * Whether an /api/tags entry is an interactive chat model.
+ * Entries without the "completion" capability (e.g. decision models) are
+ * excluded from the picker.
+ */
+function isSelectableOllamaChatModel(entry: OllamaTagsEntry): boolean {
+    if (!entry.name || typeof entry.name !== "string") {
+        return false;
+    }
+    const caps = entry.capabilities;
+    if (Array.isArray(caps)) {
+        return caps.includes("completion");
+    }
+    // No capability flags published — assume a chat model.
+    return true;
 }
 
 /**
- * Build a LanguageModelChatInformation entry for an Ollama Cloud model.
- *
- * Capabilities (reasoning enum, vision, context limits, tool calling) are
- * reused from the OpenCode Go catalog entry for the underlying model.
- * The display fields (family, detail, tooltip) are overridden for Ollama Cloud.
+ * Fetch the model list from the Ollama Cloud /api/tags endpoint.
+ * Returns an empty array on failure (silent degradation).
  */
-export function buildOllamaCloudModelInfo(modelId: string): LanguageModelChatInformation | undefined {
-    const mapping = OLLAMA_CLOUD_MODELS[modelId];
-    if (!mapping) {
-        return undefined;
+async function fetchOllamaCloudModels(): Promise<OllamaTagsEntry[]> {
+    const url = `${OLLAMA_CLOUD_BASE_URL.replace(/\/+$/, "")}/tags`;
+    try {
+        const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
+        if (!response.ok) {
+            throw new Error(`Ollama Cloud model list error: [${response.status}] ${response.statusText}`);
+        }
+        const body = (await response.json()) as OllamaTagsResponse;
+        const entries = (body.models ?? []).filter(isSelectableOllamaChatModel);
+        logger.info("ollamacloud.models.fetch", {
+            url,
+            totalCount: body.models?.length ?? 0,
+            filteredCount: entries.length,
+        });
+        return entries;
+    } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+            logger.warn("ollamacloud.models.fetch.timeout", { url });
+        } else {
+            logger.warn("ollamacloud.models.fetch.failed", {
+                url,
+                error: err instanceof Error ? err.message : String(err),
+            });
+        }
+        return [];
+    }
+}
+
+/**
+ * Get the Ollama Cloud model list with 1-minute caching.
+ * Keeps the stale cache when a refresh fails.
+ */
+async function getOllamaCloudModels(): Promise<OllamaTagsEntry[]> {
+    const now = Date.now();
+    if (cachedEntries !== null && now - cacheTimestamp < CACHE_TTL_MS) {
+        return cachedEntries;
     }
 
-    // Build from the catalog to reuse capabilities and reasoning enum
-    const info = buildCatalogModelInfo(mapping.provider, mapping.sourceId);
+    const entries = await fetchOllamaCloudModels();
+    if (entries.length > 0) {
+        cachedEntries = entries;
+        cacheTimestamp = now;
+    }
+    return entries.length > 0 ? entries : (cachedEntries ?? []);
+}
 
-    // Override Ollama Cloud-specific display fields
+/**
+ * Clear the cached model list (for forced refresh).
+ */
+export function clearOllamaCloudModelCache(): void {
+    cachedEntries = null;
+    cacheTimestamp = 0;
+}
+
+// ── Capability resolution ──
+
+/**
+ * Resolve the models.dev global catalog metadata for an Ollama model name.
+ * Tries the raw name, the `:`→`-` normalized form (tag suffixes become dashes,
+ * e.g. "deepseek-v4.1-flash:1017" → "deepseek-v4.1-flash-1017"), and the
+ * name without its tag. Falls back to conservative defaults.
+ */
+function resolveOllamaGlobalMeta(name: string): ModelMeta {
+    const candidates = [
+        name,
+        name.replace(/:/g, "-"),
+        name.replace(/:[^:]+$/, ""),
+    ];
+    for (const candidate of candidates) {
+        if (lookupModelDevEntry(candidate)) {
+            return resolveGlobalModelMeta(candidate);
+        }
+    }
+    return resolveGlobalModelMeta(name);
+}
+
+/**
+ * Build the reasoning effort enum for an Ollama model from the provider's
+ * capability flags, with effort levels from the models.dev global entry.
+ *
+ * Rules:
+ * - No "thinking" capability → "disabled" only (thinking cannot be enabled).
+ * - "thinking" capability → "disabled" (think: false) + "enabled" (server
+ *   default) + the effort levels the global catalog entry declares, filtered
+ *   to the values the Ollama `think` parameter accepts.
+ */
+function buildOllamaReasoningEnum(thinking: boolean, globalMeta: ModelMeta): {
+    enumValues: string[];
+    enumItemLabels: string[];
+    enumDescriptions: string[];
+    defaultEffort: string;
+} {
+    if (!thinking) {
+        return {
+            enumValues: ["disabled"],
+            enumItemLabels: [l10n("Disabled")],
+            enumDescriptions: [l10n("Do not enable thinking")],
+            defaultEffort: "disabled",
+        };
+    }
+
+    const efforts = globalMeta.supportedReasoningEfforts.filter((e) => OLLAMA_THINK_LEVELS.has(e));
+    const enumValues = ["disabled", "enabled", ...efforts];
+
+    const getLabel = (e: string): string => {
+        switch (e) {
+            case "disabled": return l10n("Disabled");
+            case "enabled": return l10n("Thinking");
+            case "low": return l10n("Low");
+            case "medium": return l10n("Medium");
+            case "high": return l10n("High");
+            case "max": return l10n("Maximum");
+            default: return e.charAt(0).toUpperCase() + e.slice(1);
+        }
+    };
+    const getDesc = (e: string): string => {
+        switch (e) {
+            case "disabled": return l10n("Do not enable thinking");
+            case "enabled": return l10n("Enable thinking");
+            case "low": return l10n("Reduce thinking, faster response");
+            case "medium": return l10n("Balance thinking and speed");
+            case "high": return l10n("Deeper thinking, slower response");
+            case "max": return l10n("Maximum thinking depth, slowest response");
+            default: return e;
+        }
+    };
+
     return {
-        ...info,
-        id: modelId,
-        family: "OllamaCloud",
-        detail: "Ollama Cloud",
-        tooltip: "Ollama Cloud",
+        enumValues,
+        enumItemLabels: enumValues.map(getLabel),
+        enumDescriptions: enumValues.map(getDesc),
+        // "enabled" keeps the server default (no `think` param) — matching the
+        // historical behavior where no explicit level was sent by default.
+        defaultEffort: "enabled",
     };
 }
 
+// ── Model info / config builders ──
+
 /**
- * Build the BaseModelItem request config for an Ollama Cloud model.
- *
- * Capabilities are reused from the catalog, but:
- * - `apiMode` is always "openai" (Ollama Cloud is OpenAI-compatible only)
- * - `baseUrl` is always the Ollama Cloud endpoint
- * - `id` is the API model ID (without `ollama-cloud/` prefix)
- * - No `extra` parameters
+ * Build a LanguageModelChatInformation entry from an Ollama Cloud model entry.
+ * Capability flags come from the provider; limits and effort levels fall back
+ * to the models.dev global catalog entry.
  */
-export async function getOllamaCloudModelConfig(modelId: string): Promise<BaseModelItem | undefined> {
-    const mapping = OLLAMA_CLOUD_MODELS[modelId];
-    if (!mapping) {
-        return undefined;
-    }
+function buildOllamaCloudModelInfo(entry: OllamaTagsEntry): LanguageModelChatInformation {
+    const caps = entry.capabilities ?? [];
+    const thinking = caps.includes("thinking");
+    const globalMeta = resolveOllamaGlobalMeta(entry.name);
+    const reasoningEnum = buildOllamaReasoningEnum(thinking, globalMeta);
 
-    // Ensure the catalog is loaded so resolveModelMeta returns real metadata
-    // rather than conservative defaults. Degrades gracefully if unavailable.
-    await ensureModelsDevLoaded();
+    return {
+        id: addOllamaCloudPrefix(entry.name),
+        name: entry.name,
+        family: "OllamaCloud",
+        version: "1.0",
+        detail: "Ollama Cloud",
+        tooltip: "Ollama Cloud",
+        maxInputTokens: globalMeta.contextLength,
+        maxOutputTokens: globalMeta.maxOutputTokens,
+        isUserSelectable: true,
+        capabilities: {
+            toolCalling: caps.includes("tools"),
+            // Always declare imageInput=true so VS Code passes image data through.
+            // Non-vision models handle images via the ask_image tool proxy internally.
+            imageInput: true,
+        },
+        configurationSchema: {
+            properties: {
+                reasoningEffort: {
+                    type: "string",
+                    title: l10n("Reasoning Effort"),
+                    enum: reasoningEnum.enumValues,
+                    enumItemLabels: reasoningEnum.enumItemLabels,
+                    enumDescriptions: reasoningEnum.enumDescriptions,
+                    default: reasoningEnum.defaultEffort,
+                    group: "navigation",
+                },
+            },
+        },
+    } satisfies LanguageModelChatInformation;
+}
 
-    const meta = resolveModelMeta(mapping.provider, mapping.sourceId);
+/**
+ * Build the BaseModelItem request config from an Ollama Cloud model entry.
+ *
+ * Capability flags come from the provider (`thinking`/`tools`/`vision`);
+ * context limits fall back to the models.dev global catalog. The request
+ * body itself is Ollama-native (`options`/`think`) — see ollamaCloudProvider.
+ */
+function buildOllamaCloudModelConfig(entry: OllamaTagsEntry): BaseModelItem {
+    const caps = entry.capabilities ?? [];
+    const thinking = caps.includes("thinking");
+    const globalMeta = resolveOllamaGlobalMeta(entry.name);
 
     const config: BaseModelItem = {
-        id: ollamaCloudApiModelId(modelId),
-        displayName: meta.displayName,
+        id: entry.name, // API-level ID (without ollama-cloud/ prefix)
+        displayName: entry.name,
         baseUrl: OLLAMA_CLOUD_BASE_URL,
         apiMode: "openai",
-        context_length: meta.contextLength,
-        max_completion_tokens: meta.maxOutputTokens,
-        vision: meta.vision,
+        context_length: globalMeta.contextLength,
+        max_completion_tokens: globalMeta.maxOutputTokens,
+        vision: caps.includes("vision"),
         enable_thinking: true,
         include_reasoning_in_request: true,
-        supportsTemperature: meta.supportsTemperature,
-        thinkingMode: meta.thinkingMode,
+        supportsTemperature: globalMeta.supportsTemperature,
+        // "always" keeps the shared options-applier from sending a disabled
+        // setting for models whose provider flags say they cannot think.
+        thinkingMode: thinking ? "switchable" : "always",
     };
 
     return config;
 }
 
 /**
- * Build all Ollama Cloud model LanguageModelChatInformation entries.
+ * Build the BaseModelItem request config for an Ollama Cloud model by its
+ * VS Code model ID.
+ */
+export async function getOllamaCloudModelConfig(modelId: string): Promise<BaseModelItem | undefined> {
+    if (!isOllamaCloudModel(modelId)) {
+        return undefined;
+    }
+
+    const apiModelId = ollamaCloudApiModelId(modelId);
+    // Ensure the catalog is loaded so capability fallbacks have real data.
+    await ensureModelsDevLoaded();
+    const entries = await getOllamaCloudModels();
+    const entry = entries.find((e) => e.name === apiModelId);
+    if (!entry) {
+        logger.warn("ollamacloud.model.not-found", { modelId, apiModelId });
+        return undefined;
+    }
+
+    return buildOllamaCloudModelConfig(entry);
+}
+
+/**
+ * Get all Ollama Cloud model entries for the model picker.
+ * Fetches the live model list from the provider's /api/tags endpoint with
+ * 1-minute caching.
  */
 export async function buildOllamaCloudModelInfos(): Promise<LanguageModelChatInformation[]> {
-    const infos: LanguageModelChatInformation[] = [];
-    for (const modelId of getOllamaCloudModelIds()) {
-        const info = buildOllamaCloudModelInfo(modelId);
-        if (info) {
-            infos.push(info);
-        }
+    // Ensure the catalog is loaded so capability fallbacks have real data.
+    await ensureModelsDevLoaded();
+    const entries = await getOllamaCloudModels();
+    if (entries.length === 0) {
+        logger.warn("ollamacloud.models.empty", {});
+        return [];
     }
+
+    const infos = entries.map(buildOllamaCloudModelInfo);
+    logger.info("ollamacloud.models.discovery", {
+        action: "loaded",
+        count: infos.length,
+    });
     return infos;
 }
