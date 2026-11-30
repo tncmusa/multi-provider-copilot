@@ -208,12 +208,17 @@ function reasoningEffortDescription(effort: string): string {
  *
  * Rules (provider-exact — the `reasoning_efforts` list is the contract):
  * - If the model has `reasoning_efforts`, those values are the enum.
- *   "disabled" is offered ONLY when the list includes "none" — models
- *   without it (e.g. glm-5.3-flash: [low,high,max]) cannot turn thinking off.
+ *   "none" (the disable option) is offered ONLY when the list includes it —
+ *   models without it (e.g. glm-5.3-flash: [low,high,max]) cannot turn
+ *   thinking off.
  * - `capabilities.reasoning: true` without explicit efforts → "enabled"
  *   only (the provider publishes no effort control; no param is sent).
- * - `capabilities.reasoning: false` → "disabled" only.
+ * - `capabilities.reasoning: false` → "none" only.
  * - `:thinking` suffix models default to thinking enabled.
+ *
+ * The disable value is "none" (not "disabled") because the Copilot harness
+ * filters advertised efforts through its canonical tier list, which contains
+ * "none".
  */
 function buildReasoningEnum(entry: NanoGptModelEntry): {
     enumValues: string[];
@@ -229,17 +234,14 @@ function buildReasoningEnum(entry: NanoGptModelEntry): {
         const efforts = entry.reasoning_efforts;
         const hasNone = efforts.includes("none");
 
-        // "none" is represented by the picker's "disabled" option
-        const enumValues = hasNone
-            ? efforts.map((e) => (e === "none" ? "disabled" : e))
-            : [...efforts];
+        const enumValues = [...efforts];
 
         let defaultEffort: string;
         if (isThinkingSuffix) {
             defaultEffort = efforts.find((e) => e !== "none") ?? efforts[efforts.length - 1];
         } else if (hasNone) {
             // Non-:thinking models with a "none" level default to thinking off
-            defaultEffort = "disabled";
+            defaultEffort = "none";
         } else {
             // No "none" level — default to the highest published effort
             defaultEffort = efforts[efforts.length - 1];
@@ -266,10 +268,10 @@ function buildReasoningEnum(entry: NanoGptModelEntry): {
 
     // No reasoning at all
     return {
-        enumValues: ["disabled"],
+        enumValues: ["none"],
         enumItemLabels: ["Disabled"],
         enumDescriptions: ["Do not enable thinking"],
-        defaultEffort: "disabled",
+        defaultEffort: "none",
     };
 }
 
@@ -364,7 +366,7 @@ function buildNanoGptModelConfig(entry: NanoGptModelEntry): BaseModelItem {
         include_reasoning_in_request: isThinkingSuffix,
         supportsTemperature: true,
         thinkingMode,
-        // Guards applyRequestOptions: "disabled" only maps to
+        // Guards applyRequestOptions: the "none" picker option only maps to
         // reasoning_effort: "none" when the provider publishes that level.
         supportsNoneEffort: canDisable,
     };

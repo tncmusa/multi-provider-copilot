@@ -280,12 +280,15 @@ export function resolveGlobalModelMeta(modelId: string): ModelMeta {
 /**
  * Build the reasoning effort enum (values/labels/descriptions/default) for a model.
  *
- * The "disabled" (no thinking) option is only offered when the model can
+ * The "none" (no thinking) option is only offered when the model can
  * actually turn thinking off:
  * - the catalog effort list contains "none" (sent as reasoning_effort: "none"), or
  * - the catalog declares a thinking toggle (sent as the thinking body param).
  * Effort-only models (e.g. glm-5.3-flash, deepseek-v4-pro, kimi-k2.7-code)
  * always reason and get the effort levels only.
+ *
+ * The value is "none" (not "disabled") because the Copilot harness filters
+ * advertised efforts through its canonical tier list, which contains "none".
  */
 function buildReasoningEnum(meta: ModelMeta): {
     enumValues: string[];
@@ -297,25 +300,31 @@ function buildReasoningEnum(meta: ModelMeta): {
     const hasEfforts = meta.supportedReasoningEfforts.length > 0;
     let enumValues: string[];
     if (hasEfforts) {
-        enumValues = canDisable ? ["disabled", ...meta.supportedReasoningEfforts] : [...meta.supportedReasoningEfforts];
+        enumValues = canDisable ? ["none", ...meta.supportedReasoningEfforts] : [...meta.supportedReasoningEfforts];
     } else {
         if (meta.thinkingMode === "switchable") {
-            enumValues = canDisable ? ["disabled", "enabled"] : ["enabled"];
+            enumValues = canDisable ? ["none", "enabled"] : ["enabled"];
         } else if (meta.thinkingMode === "adaptive") {
-            enumValues = ["disabled", "adaptive"];
+            enumValues = ["none", "adaptive"];
         } else {
             enumValues = ["enabled"];
         }
     }
 
+    // "none" is the canonical agent-host value for "no reasoning" (the Copilot
+    // harness filters the enum through its canonical tier list, which contains
+    // "none" but not the legacy "disabled" spelling). Legacy saved selections
+    // of "disabled" are still accepted by the providers' option appliers.
+    const requestedDefault = meta.defaultReasoningEffort === "disabled" ? "none" : meta.defaultReasoningEffort;
     // Fall back to the last enum value when the requested default is not selectable
     // (e.g. "enabled" for an adaptive model).
-    const defaultEffort = enumValues.includes(meta.defaultReasoningEffort)
-        ? meta.defaultReasoningEffort
+    const defaultEffort = enumValues.includes(requestedDefault)
+        ? requestedDefault
         : enumValues[enumValues.length - 1];
 
     const getLabel = (e: string): string => {
         switch (e) {
+            case 'none':
             case 'disabled': return l10n("Disabled");
             case 'adaptive': return l10n("Adaptive");
             case 'enabled': return l10n("Thinking");
@@ -329,6 +338,7 @@ function buildReasoningEnum(meta: ModelMeta): {
     };
     const getDesc = (e: string): string => {
         switch (e) {
+            case 'none':
             case 'disabled': return l10n("Do not enable thinking");
             case 'adaptive': return l10n("Automatically decide when to think");
             case 'enabled': return l10n("Enable thinking");

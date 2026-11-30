@@ -101,7 +101,7 @@ export class ClinePassChatModelProvider extends BaseChatModelProvider<BaseModelI
         // Apply reasoning effort from model configuration to determine thinking mode
         const effort = getRequestedReasoningEffort(options);
         if (effort) {
-            if (effort === "disabled") {
+            if (effort === "disabled" || effort === "none") {
                 if (um.thinkingMode !== "always") {
                     um.enable_thinking = false;
                     um.include_reasoning_in_request = false;

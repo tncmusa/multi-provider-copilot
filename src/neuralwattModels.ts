@@ -299,7 +299,7 @@ function hasReasoning(entry: NeuralwattModelEntry): boolean {
  *
  * Uses `supported_efforts` (the model's real levels) and falls back to
  * `accepted_efforts` when the former is absent. "none"/"disabled" are
- * represented by the picker's "disabled" option and therefore filtered out.
+ * represented by the picker's "none" option and therefore filtered out.
  */
 function pickerEfforts(entry: NeuralwattModelEntry): string[] {
     const reasoning = entry.metadata?.reasoning;
@@ -325,10 +325,14 @@ function acceptsNoneEffort(entry: NeuralwattModelEntry): boolean {
  * Build the reasoning effort enum for a model from its Neuralwatt metadata.
  *
  * Rules:
- * - `mandatory: true` → reasoning cannot be turned off; no "disabled" option.
- * - Explicit efforts → "disabled" (when allowed) followed by the real levels.
- * - Reasoning without explicit efforts → disabled/enabled toggle.
- * - No reasoning at all → "disabled" only.
+ * - `mandatory: true` → reasoning cannot be turned off; no "none" option.
+ * - Explicit efforts → "none" (when allowed) followed by the real levels.
+ * - Reasoning without explicit efforts → none/enabled toggle.
+ * - No reasoning at all → "none" only.
+ *
+ * The disable value is "none" (not "disabled") because the Copilot harness
+ * filters advertised efforts through its canonical tier list, which contains
+ * "none".
  */
 function buildReasoningEnum(entry: NeuralwattModelEntry): {
     enumValues: string[];
@@ -344,15 +348,15 @@ function buildReasoningEnum(entry: NeuralwattModelEntry): {
 
     let enumValues: string[];
     if (efforts.length > 0) {
-        enumValues = canDisable ? ["disabled", ...efforts] : [...efforts];
+        enumValues = canDisable ? ["none", ...efforts] : [...efforts];
     } else if (reasons && declaredLevels) {
         // The model publishes levels but none are pickable (e.g. only "none"),
         // so reasoning cannot actually be enabled.
-        enumValues = canDisable ? ["disabled"] : ["enabled"];
+        enumValues = canDisable ? ["none"] : ["enabled"];
     } else if (reasons) {
-        enumValues = canDisable ? ["disabled", "enabled"] : ["enabled"];
+        enumValues = canDisable ? ["none", "enabled"] : ["enabled"];
     } else {
-        enumValues = ["disabled"];
+        enumValues = ["none"];
     }
 
     // Prefer the model's documented default when it is selectable.
@@ -361,10 +365,10 @@ function buildReasoningEnum(entry: NeuralwattModelEntry): {
     if (documentedDefault && enumValues.includes(documentedDefault)) {
         defaultEffort = documentedDefault;
     } else if (documentedDefault === "none" || documentedDefault === "disabled") {
-        defaultEffort = canDisable ? "disabled" : enumValues[enumValues.length - 1];
+        defaultEffort = canDisable ? "none" : enumValues[enumValues.length - 1];
     } else if (canDisable && reasoning?.default_enabled !== true) {
         // The model does not reason unless asked — default the picker to off.
-        defaultEffort = "disabled";
+        defaultEffort = "none";
     } else {
         defaultEffort = enumValues[enumValues.length - 1];
     }
@@ -481,10 +485,10 @@ function buildNeuralwattModelConfig(entry: NeuralwattModelEntry): BaseModelItem 
     } else if (mandatory) {
         config.enable_thinking = true;
         config.include_reasoning_in_request = true;
-        if (reasoningEnum.defaultEffort !== "disabled") {
+        if (reasoningEnum.defaultEffort !== "none" && reasoningEnum.defaultEffort !== "disabled") {
             config.reasoning_effort = reasoningEnum.defaultEffort;
         }
-    } else if (reasoningEnum.defaultEffort === "disabled") {
+    } else if (reasoningEnum.defaultEffort === "none" || reasoningEnum.defaultEffort === "disabled") {
         // Keep enable_thinking=true when the API accepts "none" so
         // prepareRequestBody forwards reasoning_effort: "none".
         config.enable_thinking = noneEffort;

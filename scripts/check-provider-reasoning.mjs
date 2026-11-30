@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+﻿#!/usr/bin/env node
 /**
  * Provider reasoning-contract verification.
  *
@@ -14,7 +14,7 @@
  *   Neuralwatt:    GET https://api.neuralwatt.com/v1/models (metadata.reasoning)
  *
  * For every model it verifies:
- *   1. The "disabled" (disable thinking) picker option appears exactly when
+ *   1. The "none" (disable thinking) picker option appears exactly when
  *      the provider's own data allows disabling thinking.
  *   2. The picker's effort levels match the provider's published list.
  * Plus hardcoded spot checks for the models that motivated this contract
@@ -130,11 +130,11 @@ function checkOpencodeModel(providerId, info) {
     const enumValues = reasoningEnumOf(info);
     const expectedDisabled = providerCanDisable(reasoning);
     assert.equal(
-        enumValues.includes("disabled"),
+        enumValues.includes("none"),
         expectedDisabled,
-        `${info.id}: "disabled" option should ${expectedDisabled ? "" : "NOT "}exist (provider: toggle=${reasoning.toggle}, effort=${JSON.stringify(reasoning.effort)})`
+        `${info.id}: "none" option should ${expectedDisabled ? "" : "NOT "}exist (provider: toggle=${reasoning.toggle}, effort=${JSON.stringify(reasoning.effort)})`
     );
-    const enumEfforts = enumValues.filter((v) => v !== "disabled" && v !== "enabled" && v !== "adaptive");
+    const enumEfforts = enumValues.filter((v) => v !== "none" && v !== "disabled" && v !== "enabled" && v !== "adaptive");
     assert.deepEqual(
         enumEfforts,
         providerEfforts(reasoning),
@@ -158,9 +158,9 @@ assert.deepEqual(
     ["low", "high", "max"],
     "deepseek-v4.1-flash: the Go tier publishes effort [low,high,max] with NO toggle/none → no disable option"
 );
-assert.deepEqual(reasoningEnumOf(findById(goInfos, "gpt-5.6-luna")), ["disabled", "low", "medium", "high", "xhigh", "max"]);
-assert.deepEqual(reasoningEnumOf(findById(goInfos, "minimax-m3")), ["disabled", "adaptive"]);
-assert.deepEqual(reasoningEnumOf(findById(goInfos, "qwen3.7-plus")), ["disabled", "enabled"]);
+assert.deepEqual(reasoningEnumOf(findById(goInfos, "gpt-5.6-luna")), ["none", "low", "medium", "high", "xhigh", "max"]);
+assert.deepEqual(reasoningEnumOf(findById(goInfos, "minimax-m3")), ["none", "adaptive"]);
+assert.deepEqual(reasoningEnumOf(findById(goInfos, "qwen3.7-plus")), ["none", "enabled"]);
 assert.deepEqual(reasoningEnumOf(findById(goInfos, "kimi-k3")), ["max"]);
 assert.deepEqual(reasoningEnumOf(findById(goInfos, "mimo-v2.6-pro")), ["enabled"]);
 assert.equal(defaultEffortOf(findById(goInfos, "deepseek-v4.1-flash")), "max");
@@ -180,7 +180,7 @@ console.log(`  models in picker: ${zenInfos.length}`);
 
 assert.deepEqual(
     reasoningEnumOf(findById(zenInfos, "deepseek-v4.1-flash-free")),
-    ["disabled", "low", "high", "max"],
+    ["none", "low", "high", "max"],
     "deepseek-v4.1-flash-free: the console tier publishes a toggle → disable option exists"
 );
 for (const info of zenInfos) {
@@ -196,12 +196,12 @@ console.log(`  models in picker: ${nwInfos.length}`);
 
 assert.deepEqual(
     reasoningEnumOf(findById(nwInfos, "neuralwatt/deepseek-v4.1-flash")),
-    ["disabled", "max", "xhigh", "high", "low"],
+    ["none", "max", "xhigh", "high", "low"],
     "Neuralwatt deepseek-v4.1-flash: supported_efforts includes none → disable option"
 );
 assert.deepEqual(reasoningEnumOf(findById(nwInfos, "neuralwatt/glm-5.3")), ["max", "high", "low"], "mandatory → no disable option");
-assert.deepEqual(reasoningEnumOf(findById(nwInfos, "neuralwatt/qwen3.6-35b-fast")), ["disabled"]);
-assert.deepEqual(reasoningEnumOf(findById(nwInfos, "neuralwatt/gemma-4-31b")), ["disabled", "max"]);
+assert.deepEqual(reasoningEnumOf(findById(nwInfos, "neuralwatt/qwen3.6-35b-fast")), ["none"]);
+assert.deepEqual(reasoningEnumOf(findById(nwInfos, "neuralwatt/gemma-4-31b")), ["none", "max"]);
 
 // Generic invariant against the raw provider metadata
 const nwRaw = await fetchJson("https://api.neuralwatt.com/v1/models");
@@ -213,9 +213,9 @@ for (const info of nwInfos) {
     const reasoning = entry.metadata.reasoning;
     const expectedDisabled = reasoning.mandatory !== true;
     assert.equal(
-        reasoningEnumOf(info).includes("disabled"),
+        reasoningEnumOf(info).includes("none"),
         expectedDisabled,
-        `${info.id}: "disabled" should ${expectedDisabled ? "" : "NOT "}exist (mandatory=${reasoning.mandatory})`
+        `${info.id}: "none" should ${expectedDisabled ? "" : "NOT "}exist (mandatory=${reasoning.mandatory})`
     );
 }
 console.log(`  contract checks passed for ${nwInfos.length} models`);
@@ -231,8 +231,8 @@ assert.deepEqual(
     ["low", "high", "max"],
     "NanoGPT glm-5.3-flash: reasoning_efforts [low,high,max] has NO none → no disable option"
 );
-assert.deepEqual(reasoningEnumOf(findById(ngInfos, "nanogpt/tencent/hy4-flash")), ["disabled", "high"]);
-assert.deepEqual(reasoningEnumOf(findById(ngInfos, "nanogpt/inception/mercury-2.5-preview")), ["disabled", "low", "medium", "high"]);
+assert.deepEqual(reasoningEnumOf(findById(ngInfos, "nanogpt/tencent/hy4-flash")), ["none", "high"]);
+assert.deepEqual(reasoningEnumOf(findById(ngInfos, "nanogpt/inception/mercury-2.5-preview")), ["none", "low", "medium", "high"]);
 
 // Generic invariant against the raw provider metadata
 const ngRaw = await fetchJson("https://nano-gpt.com/api/subscription/v1/models?detailed=true");
@@ -245,9 +245,9 @@ for (const info of ngInfos) {
     const hasReasoning = entry.capabilities?.reasoning === true;
     const expectedDisabled = !hasReasoning || efforts.includes("none");
     assert.equal(
-        reasoningEnumOf(info).includes("disabled"),
+        reasoningEnumOf(info).includes("none"),
         expectedDisabled,
-        `${info.id}: "disabled" should ${expectedDisabled ? "" : "NOT "}exist (reasoning_efforts=${JSON.stringify(efforts)})`
+        `${info.id}: "none" should ${expectedDisabled ? "" : "NOT "}exist (reasoning_efforts=${JSON.stringify(efforts)})`
     );
 }
 console.log(`  contract checks passed for ${ngInfos.length} models`);
@@ -280,10 +280,10 @@ console.log(`  models in picker: ${ocInfos.length}`);
 assert.ok(!ocInfos.some((i) => i.id === "ollama-cloud/clef:27b"), "decision models (no completion capability) are excluded");
 assert.deepEqual(
     reasoningEnumOf(findById(ocInfos, "ollama-cloud/deepseek-v4.1-flash")),
-    ["disabled", "enabled"],
-    "thinking-capable model → disabled + enabled toggle"
+    ["none", "enabled"],
+    "thinking-capable model → none + enabled toggle"
 );
-assert.deepEqual(reasoningEnumOf(findById(ocInfos, "ollama-cloud/gpt-oss:120b")), ["disabled", "enabled"]);
+assert.deepEqual(reasoningEnumOf(findById(ocInfos, "ollama-cloud/gpt-oss:120b")), ["none", "enabled"]);
 
 // Generic invariant against the raw provider list
 const ocRaw = await fetchJson("https://ollama.com/api/tags");
@@ -296,9 +296,9 @@ for (const info of ocInfos) {
     const thinking = caps.includes("thinking");
     const enumValues = reasoningEnumOf(info);
     if (!thinking) {
-        assert.deepEqual(enumValues, ["disabled"], `${info.id}: non-thinking model → disabled only`);
+        assert.deepEqual(enumValues, ["none"], `${info.id}: non-thinking model → none only`);
     } else {
-        assert.ok(enumValues[0] === "disabled" && enumValues[1] === "enabled", `${info.id}: thinking model → disabled + enabled`);
+        assert.ok(enumValues[0] === "none" && enumValues[1] === "enabled", `${info.id}: thinking model → none + enabled`);
     }
     assert.equal(info.capabilities?.toolCalling, caps.includes("tools"), `${info.id}: toolCalling from provider flags`);
     assert.equal(info.capabilities?.imageInput, true, `${info.id}: imageInput always declared`);

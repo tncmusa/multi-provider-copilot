@@ -197,10 +197,14 @@ function resolveOllamaGlobalMeta(name: string): ModelMeta {
  * capability flags, with effort levels from the models.dev global entry.
  *
  * Rules:
- * - No "thinking" capability → "disabled" only (thinking cannot be enabled).
- * - "thinking" capability → "disabled" (think: false) + "enabled" (server
+ * - No "thinking" capability → "none" only (thinking cannot be enabled).
+ * - "thinking" capability → "none" (think: false) + "enabled" (server
  *   default) + the effort levels the global catalog entry declares, filtered
  *   to the values the Ollama `think` parameter accepts.
+ *
+ * The disable value is "none" (not "disabled") because the Copilot harness
+ * filters advertised efforts through its canonical tier list, which contains
+ * "none".
  */
 function buildOllamaReasoningEnum(thinking: boolean, globalMeta: ModelMeta): {
     enumValues: string[];
@@ -210,18 +214,19 @@ function buildOllamaReasoningEnum(thinking: boolean, globalMeta: ModelMeta): {
 } {
     if (!thinking) {
         return {
-            enumValues: ["disabled"],
+            enumValues: ["none"],
             enumItemLabels: [l10n("Disabled")],
             enumDescriptions: [l10n("Do not enable thinking")],
-            defaultEffort: "disabled",
+            defaultEffort: "none",
         };
     }
 
     const efforts = globalMeta.supportedReasoningEfforts.filter((e) => OLLAMA_THINK_LEVELS.has(e));
-    const enumValues = ["disabled", "enabled", ...efforts];
+    const enumValues = ["none", "enabled", ...efforts];
 
     const getLabel = (e: string): string => {
         switch (e) {
+            case "none":
             case "disabled": return l10n("Disabled");
             case "enabled": return l10n("Thinking");
             case "low": return l10n("Low");
@@ -233,6 +238,7 @@ function buildOllamaReasoningEnum(thinking: boolean, globalMeta: ModelMeta): {
     };
     const getDesc = (e: string): string => {
         switch (e) {
+            case "none":
             case "disabled": return l10n("Do not enable thinking");
             case "enabled": return l10n("Enable thinking");
             case "low": return l10n("Reduce thinking, faster response");

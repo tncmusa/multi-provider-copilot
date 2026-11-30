@@ -1,4 +1,4 @@
-# OpenCode Go Copilot Provider — AGENTS.md
+﻿# OpenCode Go Copilot Provider — AGENTS.md
 
 > **所有更改必须通过 `npm run compile` / `npx tsc --noEmit` 编译检查无错误通过。**  
 > **每次更改后，必须同步更新本文档 (`AGENTS.md`) 以反映代码变更。**
@@ -93,6 +93,8 @@
 | `{"type":"budget_tokens","max":N}` | `thinking_budget`（`thinking` 请求体内 `budget_tokens`） | qwen3.5/3.6 (81920)、qwen3.7/3.8 (262144) |
 
 > **"禁用思考" 选项可见性规则（2026-09 起）：** 模型选择器仅在模型**确实能关闭思考**时提供 `禁用思考` 档——即目录 effort 列表含 `none`，或 `reasoning_options` 含 `toggle`。仅有 effort 档而无 `none`/`toggle` 的模型（如 glm-5.3-flash、glm-5.2、deepseek-v4-pro、kimi-k2.7-code）只显示强度档；`thinkingMode: "always"` 的模型（含 `MODEL_OVERRIDES` 强制，如 grok-4.5）永不显示 `禁用思考`。
+
+> **枚举值必须用 `"none"`（2026-12 起）：** 关闭思考的枚举值统一为 `"none"`（本地标签仍为 `Disabled`/`禁用思考`），**不能**用 `"disabled"`。原因：Copilot harness（Agent Host）会把 `configurationSchema.properties.reasoningEffort.enum` 原样作为 `supportedReasoningEfforts` 转发，并用 `isCopilotReasoningEffort` 过滤——其规范列表为 `['none','minimal','low','medium','high','xhigh','max','ultra']`，`"disabled"` 不在其中会被静默丢弃，导致 Copilot 模式下"禁用思考"选项消失。各 provider 的 `applyRequestOptions` 同时接受 `"none"` 与旧版保存的 `"disabled"`。
 
 > **OpenAI 模式请求体映射（2026-09 起）：** `thinking` 请求体字段为**按模型 opt-in**——`sendThinkingParam` 默认由目录推导：`reasoning_options` 含 `toggle` 的模型为 `true`（这类上游接受 `thinking` 字段），其余模型默认不发送。OpenCode Go 上游（Console Go）对部分模型使用严格 JSON 解码，未知字段 `thinking` 会被 400 拒绝（`json: unknown field "thinking"`），需要时可用 `MODEL_OVERRIDES` 的 `sendThinkingParam: false` 显式关闭。思考强度通过 `reasoning_effort` 传达：选择"禁用思考"时，目录 effort 列表含 `none` 的模型发送 `reasoning_effort: "none"`，toggle 模型发送 `thinking: { type: "disabled" }`，其余模型不发送任何思考参数（保持模型默认）；开启思考的 toggle 模型发送 `thinking: { type: "enabled" / "adaptive" }`（含 `budget_tokens` 时一并携带）。
 
@@ -203,7 +205,7 @@ provideLanguageModelChatResponse(model, messages, options, progress, token)
   │       元数据合并链: MODEL_OVERRIDES > 提供商 /models 列表条目 > models.dev 目录 > 保守默认值
   │
   ├── 2. 应用用户配置的 reasoningEffort
-  │       ├── "disabled" → 关闭思考（always 模型除外；仅当提供商列表/目录声明 toggle 或含 none 档时可选；OpenAI 模式下 toggle 模型发送 thinking: { type: "disabled" }，含 none 档的模型发送 reasoning_effort: "none"，其余不发送思考参数）
+  │       ├── "none" → 关闭思考（always 模型除外；仅当提供商列表/目录声明 toggle 或含 none 档时可选；OpenAI 模式下 toggle 模型发送 thinking: { type: "disabled" }，含 none 档的模型发送 reasoning_effort: "none"，其余不发送思考参数；旧版保存的 "disabled" 选择仍被接受）
   │       ├── "adaptive" → 开启思考，自动模式（发送 thinking: { type: "adaptive" }）
   │       ├── "enabled" → 开启思考，使用默认推理力度
   │       ├── "high"/"max" → 开启思考，指定推理力度
@@ -486,7 +488,7 @@ scripts/
 | ------------------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `extension.ts`                        | ~413 | 扩展激活/停用，注册 5 个 Provider（OpenCode Go、Cline Pass、Ollama Cloud、NanoGPT、Neuralwatt）和 15 条命令，首次安装欢迎页引导                                                                                                           |
 | `nanoGptProvider.ts`                  | ~330 | `NanoGptChatModelProvider extends BaseChatModelProvider<BaseModelItem>`：NanoGPT 模型发现、推理/温度选项应用（`supportsNoneEffort` 时禁用思考映射为 `reasoning_effort: "none"`，否则省略思考参数）、OpenAI Chat Completions 分发、IMAGE_SENSITIVE 错误处理 |
-| `nanoGptModels.ts`                    | ~390 | NanoGPT 模型发现与配置：`GET /models?detailed=true` 动态列表（1 分钟缓存）、`nanogpt/` 前缀、能力完全来自 API（`capabilities`/`context_length`/`max_output_tokens`/`reasoning_efforts`；"disabled" 选项仅在 `reasoning_efforts` 含 `none` 时提供）、`clearNanoGptModelCache()` |
+| `nanoGptModels.ts`                    | ~390 | NanoGPT 模型发现与配置：`GET /models?detailed=true` 动态列表（1 分钟缓存）、`nanogpt/` 前缀、能力完全来自 API（`capabilities`/`context_length`/`max_output_tokens`/`reasoning_efforts`；"none" 选项仅在 `reasoning_efforts` 含 `none` 时提供）、`clearNanoGptModelCache()` |
 | `ollamaCloudProvider.ts`              | ~600 | `OllamaCloudChatModelProvider`：OpenAI 消息转换 + Ollama 原生请求体（`options`/`think`）+ NDJSON 流式解析（`_processOllamaStream`/`_processOllamaLine`）；`_handleInterceptedToolCall` 为占位实现（视觉代理未启用） |
 | `ollamaCloudModels.ts`                | ~330 | Ollama Cloud 模型发现与配置：`GET /api/tags` 动态列表（1 分钟缓存，过滤无 `completion` 能力的模型）、`ollama-cloud/` 前缀、能力标志（thinking/tools/vision）取自提供商、limit/effort 由 models.dev 全局条目回退（名称 `:`→`-` 归一化匹配）、`clearOllamaCloudModelCache()` |
 | `neuralwattProvider.ts`               | ~323 | `NeuralwattChatModelProvider extends BaseChatModelProvider<BaseModelItem>`：Neuralwatt 模型发现、推理/温度选项应用（`supportsNoneEffort` → `reasoning_effort: "none"`）、OpenAI Chat Completions 分发、401/403 认证与 IMAGE_SENSITIVE 错误处理 |
@@ -740,7 +742,7 @@ OpenAI Chat Completions 分发（`/chat/completions`，SSE），`OpenaiApi` 消�
 拉取 `GET /models?detailed=true`（15 秒超时，失败静默返回空数组），过滤 `EXCLUDED_MODEL_IDS`（`auto-model*`、`nano-gpt-help`），1 分钟缓存。
 
 #### `buildReasoningEnum(entry)`
-优先使用 API 的 `reasoning_efforts`（**提供商精确契约**：`none` 映射为 `disabled`；列表不含 `none` 的模型（如 `z-ai/glm-5.3-flash` 的 `[low,high,max]`）**不提供** `disabled` 选项，默认取最高档），其次 `capabilities.reasoning: true` 无显式档位 → 仅 `enabled`（不发送思考参数），无推理能力 → 仅 `disabled`；`:thinking` 后缀模型默认取首个非 `none` 档。
+优先使用 API 的 `reasoning_efforts`（**提供商精确契约**：`none` 即选择器的 `none` 档；列表不含 `none` 的模型（如 `z-ai/glm-5.3-flash` 的 `[low,high,max]`）**不提供** `none` 选项，默认取最高档），其次 `capabilities.reasoning: true` 无显式档位 → 仅 `enabled`（不发送思考参数），无推理能力 → 仅 `none`；`:thinking` 后缀模型默认取首个非 `none` 档。
 
 #### `buildNanoGptModelInfo(entry)` / `buildNanoGptModelConfig(entry)`
 由 API 条目构建模型选择器条目与请求配置（`context_length`、`max_output_tokens`、`capabilities.vision`、`tool_calling`、`thinkingMode`）。
@@ -784,7 +786,7 @@ Ollama Cloud Provider。请求体为 Ollama 原生格式：温度/top_p 放入 `
 按名称解析 models.dev 全局条目回退元数据：依次尝试原始名称、`:`→`-` 归一化形式（`deepseek-v4.1-flash:1017` → `deepseek-v4.1-flash-1017` 短 ID 匹配）、去 tag 后缀形式；均未命中时回退保守默认值。
 
 #### `buildOllamaReasoningEnum(thinking, globalMeta)`
-由提供商能力标志构建推理枚举：无 `thinking` 能力 → 仅 `disabled`；有 `thinking` → `disabled`（`think: false`）+ `enabled`（服务端默认）+ 全局条目中过滤为 Ollama `think` 可接受档位（low/medium/high/max）的 effort 档。
+由提供商能力标志构建推理枚举：无 `thinking` 能力 → 仅 `none`；有 `thinking` → `none`（`think: false`）+ `enabled`（服务端默认）+ 全局条目中过滤为 Ollama `think` 可接受档位（low/medium/high/max）的 effort 档。
 
 #### `buildOllamaCloudModelInfo(entry)` / `buildOllamaCloudModelConfig(entry)`
 由 `/api/tags` 条目构建选择器条目与请求配置：`tools`/`vision`/`thinking` 能力标志取自提供商（主源），context/output limit 与 effort 档由 `resolveOllamaGlobalMeta` 回退；`apiMode: "openai"`、`baseUrl` 固定、不含 `extra`；无 `thinking` 能力的模型 `thinkingMode: "always"`（选项应用器不发送禁用设置）。
@@ -828,7 +830,7 @@ OpenAI Chat Completions 分发（`/chat/completions`，SSE），`OpenaiApi` 完�
 拉取 `GET /v1/models`（15 秒超时；带 `Authorization: Bearer` 时返回含私有模型的更宽列表）；过滤非文本输出模型（`architecture.output_modalities` 不含 `text`）；1 分钟缓存，检测到"匿名缓存 + 现有 Key"时提前刷新。
 
 #### `buildReasoningEnum(entry)`
-由 `metadata.reasoning` 生成枚举：`mandatory: true` → 无 `disabled` 档；否则 `["disabled", ...supported_efforts]`（过滤 `none`/`disabled`）；无显式档位时回退 disabled/enabled 开关；无推理能力时仅 `disabled`。默认档取 `default_effort`（不可选时回退末档；模型默认不推理且可关闭时默认 `disabled`）。
+由 `metadata.reasoning` 生成枚举：`mandatory: true` → 无 `none` 档；否则 `["none", ...supported_efforts]`（过滤 `none`/`disabled`）；无显式档位时回退 none/enabled 开关；无推理能力时仅 `none`。默认档取 `default_effort`（不可选时回退末档；模型默认不推理且可关闭时默认 `none`）。
 
 #### `buildNeuralwattModelInfo(entry)` / `buildNeuralwattModelConfig(entry)`
 由 API 条目构建模型选择器条目（`display_name`、`[Depr] ` 前缀、`toolCalling`、`maxInputTokens`、`maxOutputTokens`）与请求配置（`apiMode: "openai"`、`sendThinkingParam: false`、`supportsNoneEffort`、`thinkingMode`、默认 `reasoning_effort`）。
@@ -850,7 +852,7 @@ OpenAI Chat Completions 分发（`/chat/completions`，SSE），`OpenaiApi` 完�
 统一合并链（**目录-only**，无提供商列表层）：`resolveFromCatalog()`（provider 条目 → 全局条目 → 保守默认值，逐字段兜底）后 `applyOverride()`（`MODEL_OVERRIDES[modelId]` 逐字段覆盖，写了的覆盖、没写的沿用）。Cline Pass / Ollama Cloud 经由 `resolveGlobalModelMeta` 使用全局条目，不经过此函数。
 
 #### `applyProviderApiEntry(meta, entry): ModelMeta`（私有）
-将提供商自有 `/models` 列表条目叠加到目录解析结果上（逐字段）：`effort[]` → 推理档位（`none`/`disabled` 过滤为 "disabled" 选项，`supportsNoneEffort`）；`toggle` → `thinkingToggle` + `sendThinkingParam`；`budget.max` → `thinkingBudget`；`temperature` → `supportsTemperature`；`limit` → 上下文/输出上限；`cost`（嵌套 → 扁平）；`modalities.input` 含 image → `vision`；`tools.supported` → `toolCalling`；`name` → `displayName`；默认 effort 取提供商 effort 列表最高档。**不叠加**：`apiMode`、`status`（deprecation）、`interleaved`（目录 + MODEL_OVERRIDES 保留）。条目缺失（列表不可达或模型不在列表中）时原样返回目录值。
+将提供商自有 `/models` 列表条目叠加到目录解析结果上（逐字段）：`effort[]` → 推理档位（`none`/`disabled` 过滤为 "none" 选项，`supportsNoneEffort`）；`toggle` → `thinkingToggle` + `sendThinkingParam`；`budget.max` → `thinkingBudget`；`temperature` → `supportsTemperature`；`limit` → 上下文/输出上限；`cost`（嵌套 → 扁平）；`modalities.input` 含 image → `vision`；`tools.supported` → `toolCalling`；`name` → `displayName`；默认 effort 取提供商 effort 列表最高档。**不叠加**：`apiMode`、`status`（deprecation）、`interleaved`（目录 + MODEL_OVERRIDES 保留）。条目缺失（列表不可达或模型不在列表中）时原样返回目录值。
 
 #### `resolveOpencodeModelMeta(providerId, modelId): ModelMeta`
 OpenCode Go/Zen vendor 专用合并链：`applyOverride(applyProviderApiEntry(resolveFromCatalog(...), 提供商条目), MODEL_OVERRIDES[modelId])`。调用方需先 `await ensureOpencodeApiModelsLoaded(providerId)`。
@@ -1241,7 +1243,7 @@ ask_image 工具定义的 OpenAI 格式（`type: "function"`），包含 `imageI
 从 models.dev 目录提取指定模型的特性报告（默认 `glm-5.1 glm-5.2`，可传任意模型 ID，`--json` 输出机器可读格式）。拉取采用官方 `catalog.json` → 镜像两级回退。输出包含：
 
 - **原始目录条目**：`opencode-go` 服务商专属条目（provider 优先）+ 全局目录条目（`zhipuai/glm-5.1` 等，含 weights/benchmarks）
-- **解析后特性**：与扩展完全一致的推理规则（镜像 `src/modelsDev.ts` / `src/catalogModels.ts`）——思考模式（`reasoning_options` 空 + `reasoning=true` → always，非空 → switchable）、思考开关（`toggle` 条目）、可关闭思考（`canDisable`：toggle 或 effort 含 `none`，且非 always）、强度选择器枚举（`buildReasoningEnum` 同款：仅可关闭时加入 `disabled` 档）、`sendThinkingParam`（默认 = toggle 声明）、推理强度（effort values，过滤 `none`/`disabled`）、默认强度（最高档，`MODEL_OVERRIDES` 覆盖）、视觉、思考预算（`budget_tokens`）、apiMode（含 `MODEL_OVERRIDES` 的 `apiMode` 覆盖，如 grok-4.5 → responses）、上下文/输出上限、成本等
+- **解析后特性**：与扩展完全一致的推理规则（镜像 `src/modelsDev.ts` / `src/catalogModels.ts`）——思考模式（`reasoning_options` 空 + `reasoning=true` → always，非空 → switchable）、思考开关（`toggle` 条目）、可关闭思考（`canDisable`：toggle 或 effort 含 `none`，且非 always）、强度选择器枚举（`buildReasoningEnum` 同款：仅可关闭时加入 `none` 档）、`sendThinkingParam`（默认 = toggle 声明）、推理强度（effort values，过滤 `none`/`disabled`）、默认强度（最高档，`MODEL_OVERRIDES` 覆盖）、视觉、思考预算（`budget_tokens`）、apiMode（含 `MODEL_OVERRIDES` 的 `apiMode` 覆盖，如 grok-4.5 → responses）、上下文/输出上限、成本等
 
 用法：`node scripts/extract-model-features.mjs glm-5.1 glm-5.2`。
 
@@ -1251,11 +1253,11 @@ ask_image 工具定义的 OpenAI 格式（`type: "function"`），包含 `imageI
 
 对照 **6 个提供商自有列表**验证编译产物（`out/`）的 reasoning 契约（`npm run check:providers`，先编译）。沿用 `test-vision-history.mjs` 的 VS Code 最小运行时桩（`Module._load` 注入 vscode shim + `logger.init()`）在 node 中加载真实编译代码：
 
-- **OpenCode Go / Zen free**：`ensureOpencodeApiModelsLoaded` + `buildOpencodeModelInfo` 构建选择器条目；逐模型断言 "disabled" 选项存在性 ≡ 提供商 `capabilities.reasoning` 的 `toggle`/`none`，effort 档位 ≡ 提供商 effort 列表（`MODEL_OVERRIDES` thinkingMode 覆盖的模型跳过）；硬编码抽查 `deepseek-v4.1-flash`（Go tier 无 toggle/none → `[low,high,max]` 无禁用档）、`gpt-5.6-luna`（`none` → disabled）、`minimax-m3`（toggle + adaptive 覆盖 → `[disabled,adaptive]`）、`deepseek-v4.1-flash-free`（console 层 toggle → 有禁用档）
-- **Neuralwatt**：`buildNeuralwattModelInfos` 对照原始 `metadata.reasoning`（disabled ≡ 非 mandatory；抽查 deepseek `[disabled,max,xhigh,high,low]`、glm-5.3 mandatory 无禁用档）
-- **NanoGPT**：`buildNanoGptModelInfos` 对照原始 `reasoning_efforts`（disabled ≡ 含 `none` 或无推理；抽查 `z-ai/glm-5.3-flash` `[low,high,max]` 无禁用档）
+- **OpenCode Go / Zen free**：`ensureOpencodeApiModelsLoaded` + `buildOpencodeModelInfo` 构建选择器条目；逐模型断言 "none" 选项存在性 ≡ 提供商 `capabilities.reasoning` 的 `toggle`/`none`，effort 档位 ≡ 提供商 effort 列表（`MODEL_OVERRIDES` thinkingMode 覆盖的模型跳过）；硬编码抽查 `deepseek-v4.1-flash`（Go tier 无 toggle/none → `[low,high,max]` 无禁用档）、`gpt-5.6-luna`（`none` → `none` 档）、`minimax-m3`（toggle + adaptive 覆盖 → `[none,adaptive]`）、`deepseek-v4.1-flash-free`（console 层 toggle → 有禁用档）
+- **Neuralwatt**：`buildNeuralwattModelInfos` 对照原始 `metadata.reasoning`（`none` ≡ 非 mandatory；抽查 deepseek `[none,max,xhigh,high,low]`、glm-5.3 mandatory 无禁用档）
+- **NanoGPT**：`buildNanoGptModelInfos` 对照原始 `reasoning_efforts`（`none` ≡ 含 `none` 或无推理；抽查 `z-ai/glm-5.3-flash` `[low,high,max]` 无禁用档）
 - **Cline Pass**：`buildClinePassModelInfos` 过滤规则（无 `:batch`/`~`/audio）与全局条目能力回退
-- **Ollama Cloud**：`buildOllamaCloudModelInfos` 对照原始 `/api/tags`（thinking → `[disabled,enabled,...]`，非 thinking → `[disabled]`；decision 模型剔除；toolCalling ≡ `tools` 标志）
+- **Ollama Cloud**：`buildOllamaCloudModelInfos` 对照原始 `/api/tags`（thinking → `[none,enabled,...]`，非 thinking → `[none]`；decision 模型剔除；toolCalling ≡ `tools` 标志）
 
 失败时断言抛错并以非零退出码结束；全部通过输出各提供商模型数与总检查数。
 
