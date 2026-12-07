@@ -10,7 +10,7 @@
  *   OpenCode Zen:  GET {console base}/models   (capabilities.reasoning, -free)
  *   Cline Pass:    GET https://api.cline.bot/api/v1/models (IDs; caps from models.dev global)
  *   Ollama Cloud:  GET https://ollama.com/api/tags (capability flags)
- *   NanoGPT:       GET .../models?detailed=true (reasoning_efforts)
+ *   NanoGPT:       GET https://nano-gpt.com/api/v1/models?detailed=true (reasoning_efforts)
  *   Neuralwatt:    GET https://api.neuralwatt.com/v1/models (metadata.reasoning)
  *
  * For every model it verifies:
@@ -231,12 +231,20 @@ assert.deepEqual(
     ["low", "high", "max"],
     "NanoGPT glm-5.3-flash: reasoning_efforts [low,high,max] has NO none → no disable option"
 );
+// Full-catalog model that is NOT included in the subscription must still be listed.
+assert.deepEqual(
+    reasoningEnumOf(findById(ngInfos, "nanogpt/z-ai/glm-5.3-uncensored")),
+    ["low", "high", "max"],
+    "NanoGPT glm-5.3-uncensored: full-catalog (pay-as-you-go) model must be listed"
+);
 assert.deepEqual(reasoningEnumOf(findById(ngInfos, "nanogpt/tencent/hy4-flash")), ["none", "high"]);
 assert.deepEqual(reasoningEnumOf(findById(ngInfos, "nanogpt/inception/mercury-2.5-preview")), ["none", "low", "medium", "high"]);
 
-// Generic invariant against the raw provider metadata
-const ngRaw = await fetchJson("https://nano-gpt.com/api/subscription/v1/models?detailed=true");
-const ngById = new Map((ngRaw.data ?? []).map((m) => [m.id, m]));
+// Generic invariant against the raw provider metadata (full catalog, paused entries excluded)
+const ngRaw = await fetchJson("https://nano-gpt.com/api/v1/models?detailed=true");
+const ngById = new Map(
+    (ngRaw.data ?? []).filter((m) => m.available !== false).map((m) => [m.id, m])
+);
 for (const info of ngInfos) {
     const entry = ngById.get(info.id.replace(/^nanogpt\//, ""));
     if (!entry) continue;

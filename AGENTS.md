@@ -24,9 +24,9 @@
 
 扩展同时支持 **Cline Pass** 作为第二个独立提供商。Cline Pass 是 Cline 平台的月度订阅服务，通过 OpenAI 兼容的 Chat Completions 端点（`https://api.cline.bot/api/v1`）提供开源模型；模型列表从提供商自己的 `GET /v1/models` 端点动态发现（公开端点，无需 Key），能力元数据由 models.dev 全局目录条目回退解析。两个提供商共享请求生命周期基础设施（`BaseChatModelProvider`），各自独立注册为 VS Code 语言模型提供商。
 
-扩展还注册了 **Ollama Cloud**（`ollamacloud`，`https://ollama.com/api`，Ollama 原生 NDJSON 流式格式，从 `GET /api/tags` 动态发现模型与 `capabilities` 能力标志）、**NanoGPT Subscription**（`nanogpt`，`https://nano-gpt.com/api/subscription/v1`，从 `GET /models?detailed=true` 动态发现模型与能力）和 **Neuralwatt**（`neuralwatt`，`https://api.neuralwatt.com/v1`，OpenAI 兼容，从 `GET /v1/models` 的 `metadata` 块动态发现模型、能力与限制）三个额外提供商。当前共注册 **5 个** VS Code 语言模型提供商，全部共享 `BaseChatModelProvider` 请求生命周期。
+扩展还注册了 **Ollama Cloud**（`ollamacloud`，`https://ollama.com/api`，Ollama 原生 NDJSON 流式格式，从 `GET /api/tags` 动态发现模型与 `capabilities` 能力标志）、**NanoGPT Subscription**（`nanogpt`，`https://nano-gpt.com/api/subscription/v1`，从 `GET /api/v1/models?detailed=true` **全量目录**动态发现模型与能力，含未包含在订阅内的按量计费模型）和 **Neuralwatt**（`neuralwatt`，`https://api.neuralwatt.com/v1`，OpenAI 兼容，从 `GET /v1/models` 的 `metadata` 块动态发现模型、能力与限制）三个额外提供商。当前共注册 **5 个** VS Code 语言模型提供商，全部共享 `BaseChatModelProvider` 请求生命周期。
 
-> **统一数据源策略（2026-12 起）：** 全部提供商的模型列表与能力元数据优先取自**提供商自己的 API**（OpenCode Go/Zen 的 `/models`、Cline 的 `/models`、Ollama 的 `/api/tags`、NanoGPT 的 `/models?detailed=true`、Neuralwatt 的 `/v1/models` metadata），models.dev 目录仅作回退（提供商列表不可达时）及提供商未发布字段（apiMode、deprecation 状态、interleaved）的来源。合并链：`MODEL_OVERRIDES > 提供商列表 > models.dev 目录 > 保守默认值`。
+> **统一数据源策略（2026-12 起）：** 全部提供商的模型列表与能力元数据优先取自**提供商自己的 API**（OpenCode Go/Zen 的 `/models`、Cline 的 `/models`、Ollama 的 `/api/tags`、NanoGPT 的 `/api/v1/models?detailed=true` 全量目录、Neuralwatt 的 `/v1/models` metadata），models.dev 目录仅作回退（提供商列表不可达时）及提供商未发布字段（apiMode、deprecation 状态、interleaved）的来源。合并链：`MODEL_OVERRIDES > 提供商列表 > models.dev 目录 > 保守默认值`。
 
 ### 1.2 核心能力
 
@@ -73,7 +73,7 @@
 | `opencode`（OpenCode Zen） | **提供商自有 `GET {consoleBaseUrl}/models`**（console 层列表）为主源；models.dev 目录为回退 | 仅保留 `-free` 后缀 | `OpenCode Zen` |
 | `cline-pass/*`（Cline Pass） | 提供商自有 `GET https://api.cline.bot/api/v1/models`（公开；Key 可选）动态列表，过滤 `:batch`/`~` 别名/非文本模型 | 能力由 models.dev **全局目录条目**回退解析（提供商不发布能力元数据） | `ClinePass` |
 | `ollama-cloud/*`（Ollama Cloud） | 提供商自有 `GET https://ollama.com/api/tags`（公开）动态列表，过滤无 `completion` 能力的模型 | 能力标志（thinking/tools/vision）取自提供商；limit/effort 由 models.dev 全局条目回退 | `OllamaCloud` |
-| `nanogpt/*`（NanoGPT） | `GET https://nano-gpt.com/api/subscription/v1/models?detailed=true`（1 分钟缓存） | 排除 `auto-model*`/`nano-gpt-help` | `NanoGPT` |
+| `nanogpt/*`（NanoGPT） | `GET https://nano-gpt.com/api/v1/models?detailed=true`（**全量目录**，1 分钟缓存；订阅端点仅返回订阅内模型，会漏掉按量计费模型） | 排除 `auto-model*`/`nano-gpt-help` 及 `available: false` 暂停条目；未包含在订阅内的模型在选择器中标记 `Pay-as-you-go` | `NanoGPT` |
 | `neuralwatt/*`（Neuralwatt） | `GET https://api.neuralwatt.com/v1/models`（1 分钟缓存；匿名请求返回公共目录，API Key 仅扩展私有模型） | 仅保留文本输出模型；默认隐藏 deprecated（`opencodego.showDeprecatedModels` 可显示） | `Neuralwatt` |
 
 > Go 服务商当前收录模型包括但不限于：`glm-5/5.1/5.2`、`kimi-k3/k2.5/k2.6/k2.7-code`、`deepseek-v4-pro/flash`、`mimo-v2-pro/omni/v2.5-pro/v2.5`、`minimax-m3/m2.7/m2.5`、`qwen3.5/3.6/3.7-plus`、`qwen3.7-max`、`qwen3.8-max`、`gpt-5.6-luna`、`grok-4.5`、`hy3` 等。实际显示取决于目录收录与 API 可用性。
@@ -424,7 +424,7 @@ src/
 ├── commonApi.ts                          # API 抽象基类
 ├── clinePassModels.ts                    # Cline Pass 模型发现与配置（动态 /models 列表 + models.dev 全局能力回退）
 ├── clinePassProvider.ts                  # Cline Pass 聊天模型提供商
-├── nanoGptModels.ts                      # NanoGPT 模型发现与配置（API 动态，1 分钟缓存）
+├── nanoGptModels.ts                      # NanoGPT 模型发现与配置（全量目录 API 动态，1 分钟缓存）
 ├── nanoGptProvider.ts                    # NanoGPT Subscription 聊天模型提供商
 ├── neuralwattModels.ts                   # Neuralwatt 模型发现与配置（/v1/models metadata 动态）
 ├── neuralwattProvider.ts                 # Neuralwatt 聊天模型提供商
@@ -488,7 +488,7 @@ scripts/
 | ------------------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `extension.ts`                        | ~413 | 扩展激活/停用，注册 5 个 Provider（OpenCode Go、Cline Pass、Ollama Cloud、NanoGPT、Neuralwatt）和 15 条命令，首次安装欢迎页引导                                                                                                           |
 | `nanoGptProvider.ts`                  | ~330 | `NanoGptChatModelProvider extends BaseChatModelProvider<BaseModelItem>`：NanoGPT 模型发现、推理/温度选项应用（`supportsNoneEffort` 时禁用思考映射为 `reasoning_effort: "none"`，否则省略思考参数）、OpenAI Chat Completions 分发、IMAGE_SENSITIVE 错误处理 |
-| `nanoGptModels.ts`                    | ~390 | NanoGPT 模型发现与配置：`GET /models?detailed=true` 动态列表（1 分钟缓存）、`nanogpt/` 前缀、能力完全来自 API（`capabilities`/`context_length`/`max_output_tokens`/`reasoning_efforts`；"none" 选项仅在 `reasoning_efforts` 含 `none` 时提供）、`clearNanoGptModelCache()` |
+| `nanoGptModels.ts`                    | ~400 | NanoGPT 模型发现与配置：`GET /api/v1/models?detailed=true` **全量目录**动态列表（1 分钟缓存，排除 `available: false` 暂停条目）、`nanogpt/` 前缀、能力完全来自 API（`capabilities`/`context_length`/`max_output_tokens`/`reasoning_efforts`；"none" 选项仅在 `reasoning_efforts` 含 `none` 时提供）、非订阅模型标记 `Pay-as-you-go`、`clearNanoGptModelCache()` |
 | `ollamaCloudProvider.ts`              | ~600 | `OllamaCloudChatModelProvider`：OpenAI 消息转换 + Ollama 原生请求体（`options`/`think`）+ NDJSON 流式解析（`_processOllamaStream`/`_processOllamaLine`）；`_handleInterceptedToolCall` 为占位实现（视觉代理未启用） |
 | `ollamaCloudModels.ts`                | ~330 | Ollama Cloud 模型发现与配置：`GET /api/tags` 动态列表（1 分钟缓存，过滤无 `completion` 能力的模型）、`ollama-cloud/` 前缀、能力标志（thinking/tools/vision）取自提供商、limit/effort 由 models.dev 全局条目回退（名称 `:`→`-` 归一化匹配）、`clearOllamaCloudModelCache()` |
 | `neuralwattProvider.ts`               | ~323 | `NeuralwattChatModelProvider extends BaseChatModelProvider<BaseModelItem>`：Neuralwatt 模型发现、推理/温度选项应用（`supportsNoneEffort` → `reasoning_effort: "none"`）、OpenAI Chat Completions 分发、401/403 认证与 IMAGE_SENSITIVE 错误处理 |
@@ -717,7 +717,7 @@ Cline Pass Provider 类。通过 OpenAI 兼容的 Chat Completions 端点（`htt
 NanoGPT Subscription Provider。端点 `https://nano-gpt.com/api/subscription/v1`，始终 `apiMode: "openai"`。
 
 #### `provideLanguageModelChatInformation(_options, _token)`
-委托 `buildNanoGptModelInfos()`（动态 `GET /models?detailed=true`，1 分钟缓存）。
+委托 `buildNanoGptModelInfos()`（动态 `GET /api/v1/models?detailed=true` 全量目录，1 分钟缓存）。
 
 #### `protected async resolveModelConfig(model)`
 委托 `getNanoGptModelConfig(model.id)`；未知模型抛 `Unknown NanoGPT model: ...`。
@@ -732,20 +732,20 @@ OpenAI Chat Completions 分发（`/chat/completions`，SSE），`OpenaiApi` 消�
 
 ### 4.3e `src/nanoGptModels.ts`
 
-#### `const NANOGPT_BASE_URL` / `NANOGPT_PREFIX`
-`"https://nano-gpt.com/api/subscription/v1"`；VS Code 模型 ID 前缀 `nanogpt/`（API 调用前剥离）。
+#### `const NANOGPT_BASE_URL` / `NANOGPT_MODELS_URL` / `NANOGPT_PREFIX`
+`NANOGPT_BASE_URL = "https://nano-gpt.com/api/subscription/v1"`（聊天请求端点，非订阅模型按余额计费）；`NANOGPT_MODELS_URL = "https://nano-gpt.com/api/v1/models?detailed=true"`（全量模型目录，含未包含在订阅内的模型）；VS Code 模型 ID 前缀 `nanogpt/`（API 调用前剥离）。
 
 #### `stripNanoGptPrefix(modelId)` / `isNanoGptModel(modelId)` / `clearNanoGptModelCache()`
 前缀剥离、归属判断、缓存清理。
 
 #### `fetchNanoGptModels()` / `getNanoGptModels()`
-拉取 `GET /models?detailed=true`（15 秒超时，失败静默返回空数组），过滤 `EXCLUDED_MODEL_IDS`（`auto-model*`、`nano-gpt-help`），1 分钟缓存。
+拉取 `GET /api/v1/models?detailed=true` 全量目录（15 秒超时，失败静默返回空数组），过滤 `EXCLUDED_MODEL_IDS`（`auto-model*`、`nano-gpt-help`）及 `available: false` 暂停条目，1 分钟缓存。
 
 #### `buildReasoningEnum(entry)`
 优先使用 API 的 `reasoning_efforts`（**提供商精确契约**：`none` 即选择器的 `none` 档；列表不含 `none` 的模型（如 `z-ai/glm-5.3-flash` 的 `[low,high,max]`）**不提供** `none` 选项，默认取最高档），其次 `capabilities.reasoning: true` 无显式档位 → 仅 `enabled`（不发送思考参数），无推理能力 → 仅 `none`；`:thinking` 后缀模型默认取首个非 `none` 档。
 
 #### `buildNanoGptModelInfo(entry)` / `buildNanoGptModelConfig(entry)`
-由 API 条目构建模型选择器条目与请求配置（`context_length`、`max_output_tokens`、`capabilities.vision`、`tool_calling`、`thinkingMode`）。
+由 API 条目构建模型选择器条目与请求配置（`context_length`、`max_output_tokens`、`capabilities.vision`、`tool_calling`、`thinkingMode`）。`subscription.included === false` 的模型在 `detail`/`tooltip` 中标记 `Pay-as-you-go`（请求仍走订阅端点，按账户余额计费）。
 
 ---
 
@@ -1255,7 +1255,7 @@ ask_image 工具定义的 OpenAI 格式（`type: "function"`），包含 `imageI
 
 - **OpenCode Go / Zen free**：`ensureOpencodeApiModelsLoaded` + `buildOpencodeModelInfo` 构建选择器条目；逐模型断言 "none" 选项存在性 ≡ 提供商 `capabilities.reasoning` 的 `toggle`/`none`，effort 档位 ≡ 提供商 effort 列表（`MODEL_OVERRIDES` thinkingMode 覆盖的模型跳过）；硬编码抽查 `deepseek-v4.1-flash`（Go tier 无 toggle/none → `[low,high,max]` 无禁用档）、`gpt-5.6-luna`（`none` → `none` 档）、`minimax-m3`（toggle + adaptive 覆盖 → `[none,adaptive]`）、`deepseek-v4.1-flash-free`（console 层 toggle → 有禁用档）
 - **Neuralwatt**：`buildNeuralwattModelInfos` 对照原始 `metadata.reasoning`（`none` ≡ 非 mandatory；抽查 deepseek `[none,max,xhigh,high,low]`、glm-5.3 mandatory 无禁用档）
-- **NanoGPT**：`buildNanoGptModelInfos` 对照原始 `reasoning_efforts`（`none` ≡ 含 `none` 或无推理；抽查 `z-ai/glm-5.3-flash` `[low,high,max]` 无禁用档）
+- **NanoGPT**：`buildNanoGptModelInfos` 对照原始 `GET /api/v1/models?detailed=true` 全量目录（`available: false` 暂停条目已排除）的 `reasoning_efforts`（`none` ≡ 含 `none` 或无推理；抽查 `z-ai/glm-5.3-flash` `[low,high,max]` 无禁用档、`z-ai/glm-5.3-uncensored` 全量目录按量计费模型必须出现在选择器中）
 - **Cline Pass**：`buildClinePassModelInfos` 过滤规则（无 `:batch`/`~`/audio）与全局条目能力回退
 - **Ollama Cloud**：`buildOllamaCloudModelInfos` 对照原始 `/api/tags`（thinking → `[none,enabled,...]`，非 thinking → `[none]`；decision 模型剔除；toolCalling ≡ `tools` 标志）
 

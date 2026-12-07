@@ -11,7 +11,12 @@
  *
  * ALL model metadata (capabilities, context length, reasoning efforts, vision,
  * tool calling) comes exclusively from NanoGPT's own API:
- *   GET /api/subscription/v1/models?detailed=true
+ *   GET /api/v1/models?detailed=true
+ *
+ * The FULL catalog is used (not the subscription-only list) so every model
+ * NanoGPT exposes is selectable. Models outside the subscription are still
+ * served by the subscription chat endpoint and billed to the account balance.
+ * Paused entries (`available: false`) are excluded.
  *
  * This is the single source of truth — no models.dev catalog fallback.
  *
@@ -29,6 +34,12 @@ import { logger } from "./logger";
 
 /** NanoGPT Subscription API base URL. */
 export const NANOGPT_BASE_URL = "https://nano-gpt.com/api/subscription/v1";
+
+/**
+ * Full NanoGPT model catalog (all models, not just subscription-included ones).
+ * The subscription chat endpoint bills non-included models to the account balance.
+ */
+const NANOGPT_MODELS_URL = "https://nano-gpt.com/api/v1/models?detailed=true";
 
 /** Prefix used for all NanoGPT model IDs in the VS Code model picker. */
 const NANOGPT_PREFIX = "nanogpt/";
@@ -61,6 +72,14 @@ interface NanoGptModelEntry {
     capabilities: NanoGptCapabilities;
     /** Optional reasoning effort levels (e.g. ["none","low","medium","high","xhigh"]) */
     reasoning_efforts?: string[];
+    /** False for paused entries (e.g. TEE models); active entries may omit it. */
+    available?: boolean;
+    /** Subscription coverage metadata (present on the full catalog). */
+    subscription?: {
+        included?: boolean;
+        inputTokenMultiplier?: number;
+        note?: string;
+    };
     pricing?: {
         prompt: number;
         completion: number;
@@ -117,18 +136,20 @@ const EXCLUDED_MODEL_IDS = new Set([
 ]);
 
 /**
- * Fetch the detailed model list from the NanoGPT subscription API.
+ * Fetch the detailed model list from the NanoGPT full catalog.
  * Returns an empty array on failure (silent degradation).
  */
 async function fetchNanoGptModels(): Promise<NanoGptModelEntry[]> {
-    const url = `${NANOGPT_BASE_URL}/models?detailed=true`;
+    const url = NANOGPT_MODELS_URL;
     try {
         const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
         if (!response.ok) {
             throw new Error(`NanoGPT model list error: [${response.status}] ${response.statusText}`);
         }
         const body = (await response.json()) as NanoGptModelsResponse;
-        const entries = (body.data ?? []).filter((m) => !EXCLUDED_MODEL_IDS.has(m.id));
+        const entries = (body.data ?? []).filter(
+            (m) => m.available !== false && !EXCLUDED_MODEL_IDS.has(m.id)
+        );
         logger.info("nanogpt.models.fetch", {
             url,
             totalCount: body.data?.length ?? 0,
@@ -284,14 +305,17 @@ function buildNanoGptModelInfo(entry: NanoGptModelEntry): LanguageModelChatInfor
     const prefixedId = addNanoGptPrefix(entry.id);
     const reasoningEnum = buildReasoningEnum(entry);
     const displayName = entry.name ?? entry.id;
+    const payAsYouGo = entry.subscription?.included === false;
 
     return {
         id: prefixedId,
         name: displayName,
         family: "NanoGPT",
         version: "1.0",
-        detail: "NanoGPT",
-        tooltip: "NanoGPT Subscription",
+        detail: payAsYouGo ? "NanoGPT · Pay-as-you-go" : "NanoGPT",
+        tooltip: payAsYouGo
+            ? "NanoGPT (not included in subscription — billed to account balance)"
+            : "NanoGPT Subscription",
         maxInputTokens: entry.context_length || 128000,
         maxOutputTokens: entry.max_output_tokens || 4096,
         isUserSelectable: true,
